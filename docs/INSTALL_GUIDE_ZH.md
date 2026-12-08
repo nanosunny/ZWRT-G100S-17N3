@@ -56,7 +56,7 @@
 
 本流程通过单次自撤防 U-Boot 过渡环境先启动到纯内存系统（不改写原厂系统槽，万一中断断电会自动回到原厂中兴系统），校验无误后再在内存系统内格式化 464 MiB UBI 并原子写入 `v1.0.0` 正式固件。
 
-### 步骤 1：开启原厂 Telnet 并备份原厂关键分区
+### 步骤 1：开启原厂 Telnet 并备份原厂关键分区(建议保存所有分区)
 
 1. 开启光猫原厂 Telnet（参考 [Heroicus/G100S-17N3-Telnet-Persistence](https://github.com/Heroicus/G100S-17N3-Telnet-Persistence)），电脑网线直连 LAN 口（假设电脑 IP 为 `192.168.1.100`，按实际替换）。
 2. 登录原厂后台提前抄录：**12 位 PON SN**、**PON MAC**、**LOID 及密码**、**宽带拨号 VLAN ID**、**PPPoE 账号密码**。
@@ -68,16 +68,24 @@ nanddump --bb skipbad -f /tmp/param_tags.bin /dev/mtd3
 nanddump --bb skipbad -f /tmp/wlan.bin /dev/mtd4
 nanddump --bb skipbad -f /tmp/usercfg.bin /dev/mtd5
 ```
+# 完整备份到U盘命令：要先在设备的usb口插入U盘，U盘须为格式化为fat32格式。
+nanddump /dev/mtd0 -f /mnt/USB_disc1/G100S-17N3-backup2/mtd0-whole_flash.bin
+nanddump /dev/mtd1 -f /mnt/USB_disc1/G100S-17N3-backup2/mtd1-u-boot.bin
+nanddump /dev/mtd2 -f /mnt/USB_disc1/G100S-17N3-backup2/mtd2-others.bin
+...
+nanddump /dev/mtd13 -f /mnt/USB_disc1/G100S-17N3-backup2/mtd13-rootfs2.bin
 
 将 `/tmp/env_stock.bin` 等备份文件拷贝回电脑固件目录，并用以下命令核对原厂 Env CRC32 是否合法：
 ```bash
 python3 g100s_mk_env.py show env_stock.bin
 ```
-> 提示：若 `cat /proc/cmdline` 显示原厂当前正运行在 `mtd9` 而非 `mtd10`，请把下方步骤 2/3 中的 `0x1c00000` 与 `/dev/mtd9` 改为空闲槽 `0x5c00000` 与 `/dev/mtd10`。
+> 提示：若 `cat /proc/cmdline` 显示原厂当前正运行在 `mtd9` 而非 `mtd10`，（显示****root=***12）。请把下方步骤 2/3 中的 `0x1c00000` 与 `/dev/mtd9` 改为空闲槽 `0x5c00000` 与 `/dev/mtd10`。
+> 一般来说，未救砖、刷机的机器，从`mtd9` 启动(和mtd12为一组)，`mtd10`仅作备份(和mtd13为一组)。
 
 ### 步骤 2：在电脑生成单次自撤防过渡 Env 并开启临时 HTTP
 
-- **macOS / Linux / Windows Git Bash**：
+
+- **macOS / Linux / Windows Git Bash**：# 如运行在mtd9，下面的`0x1c00000` 改为空闲槽的 `0x5c00000`！
   ```bash
   python3 g100s_mk_env.py make env_stock.bin env_stage1.bin \
     'zwrt_disarm=setenv bootcmd zxboot' \
@@ -88,7 +96,8 @@ python3 g100s_mk_env.py show env_stock.bin
 
   python3 -m http.server 8000
   ```
-- **Windows PowerShell**：
+  
+- **Windows PowerShell**：# 如运行在mtd9，下面的`0x1c00000` 改为空闲槽的 `0x5c00000`！
   ```powershell
   python g100s_mk_env.py make env_stock.bin env_stage1.bin `
     "zwrt_disarm=setenv bootcmd zxboot" `
@@ -100,7 +109,7 @@ python3 g100s_mk_env.py show env_stock.bin
   python -m http.server 8000
   ```
 
-### 步骤 3：在原厂 Telnet 写入过渡镜像并重启进内存
+### 步骤 3：在原厂 Telnet 写入过渡镜像并重启进内存（①需要电脑设置IP地址192.168.1.100，子网掩码255.255.255.0，其他不填。②需要电脑网线连接到该设备的lan口）
 
 ```sh
 cd /tmp
@@ -109,9 +118,13 @@ wget -O transit.itb http://192.168.1.100:8000/istoreos-zte-zx279133-zte_g100s-17
 wget -O env_stage1.bin http://192.168.1.100:8000/env_stage1.bin
 
 # 写入空闲槽 mtd9 并逐字节回读校验
+# 如前正运行在 `mtd9`，下面的mtd9改mtd10！！！
 /tmp/mtd_erase_strict /dev/mtd9 0x0 0xf00000
+# 如前正运行在 `mtd9`，下面的mtd9改mtd10！！！
 nandwrite -p -s 0x0 /dev/mtd9 /tmp/transit.itb
+
 ITB_SZ=$(wc -c < /tmp/transit.itb)
+# 如执行下一条命令后显示一些错误，忽略掉，继续下一步
 nanddump --bb skipbad -s 0x0 /dev/mtd9 | head -c "$ITB_SZ" > /tmp/rb_itb.bin
 cmp -s /tmp/transit.itb /tmp/rb_itb.bin && echo "ITB_VERIFY_OK"
 rm -f /tmp/rb_itb.bin
@@ -252,6 +265,29 @@ bootm 0x88000000#config-1
 3. 等待约 **35 秒**，系统将从内存启动（IP `192.168.1.1`，SSH 免密 `root`），直接按上文 **[场景 A · 步骤 4](#步骤-4在内存过渡系统写入-v100-正式固件)** 上传并刷入 `squashfs-sysupgrade.bin` 即可完整恢复。
 
 ---
+
+# 如果是在刷机时刷错、操作失误等“变砖”。
+1.如果电源灯亮（大概率uboot没有坏），则可以关机，找到主板长边中间的4个针孔，旁边写有UART，这个就是TTL接口。用TTL工具连接到这个TTL和电脑上，插电开机后，在telnet终端查看信息，如果能看到正常代码，就还有机会修复。
+2.如果电源等不亮或者TTL也挂掉，只能编程器进行救砖。
+TTL接口顺序：“1”旁边的是vcc，接着是TX、RX、GND。
+救砖命令:
+# 设置好电脑的ip地址192.168.1.100和子网掩码255.255.255.0，其他不填。电脑网线连接到设备lan口。
+# (1)修复mtd9(大概率没有作用)
+tftpboot 0x88000000 mtd9-kernel1.bin
+nand erase 0x1C00000 0x4000000
+nand write 0x88000000 0x1C00000 0x3F80000
+nand read  0x88000000 0x1C00000 0x3F80000
+crc32 0x88000000 0x3F80000
+# (2)修复mtd10
+tftpboot 0x88000000 mtd10-kernel2.bin
+nand erase 0x5C00000 0x4000000
+nand write 0x88000000 0x5C00000 0x3F00000
+nand read  0x88000000 0x5C00000 0x3F00000
+crc32 0x88000000 0x3F00000
+# (3)参照以上（1）（2）方法，慎重逐个！！修复其他mtd0、mtd1以外的分区。
+
+# (4)保存并重启
+reset
 
 ## 七、常见问题排查（FAQ）
 
