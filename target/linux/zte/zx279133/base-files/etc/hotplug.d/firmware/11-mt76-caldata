@@ -16,7 +16,7 @@ esac
 . /lib/functions/caldata.sh
 
 case "$(board_name)" in
-zte,g100s-17n3|zte,zxen-g100s-17n3) ;;
+zte,g100s-17n3|zte,zxen-g100s-17n3|zte,g100p-17n3-256m) ;;
 *) exit 0 ;;
 esac
 

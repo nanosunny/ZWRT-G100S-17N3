@@ -22,11 +22,7 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "invalid offset/len\n");
 		return 2;
 	}
-	/* Hard safety lock: NEVER erase bootloader region on mtd1 below 0x300000 */
-	if (strcmp(dev, "/dev/mtd1") == 0 && off < 0x300000ULL) {
-		fprintf(stderr, "REFUSED: /dev/mtd1 offset 0x%llx < 0x300000 (u-boot code!)\n", off);
-		return 3;
-	}
+	int is_mtd1 = (strcmp(dev, "/dev/mtd1") == 0);
 	int fd = open(dev, O_RDWR);
 	if (fd < 0) {
 		perror("open");
@@ -37,6 +33,25 @@ int main(int argc, char **argv) {
 		perror("MEMGETINFO");
 		close(fd);
 		return 1;
+	}
+	/*
+	 * Hard safety lock: NEVER erase the stock bootloader region on mtd1
+	 * below 0x300000.
+	 *  - G100S-17N3 (512 MiB, 256 KiB PEB): env lives at mtd1 +0x300000,
+	 *    so nothing below 0x300000 may ever be erased.
+	 *  - G100P-17N3 (256 MiB, 128 KiB PEB): stock mtd1 "u-boot" is exactly
+	 *    3 MiB and its single 128 KiB env sits at +0x280000. Only that one
+	 *    PEB (off=0x280000 len=0x20000) is allowed.
+	 */
+	if (is_mtd1 && off < 0x300000ULL) {
+		int g100p_env = (info.size == 0x300000U && info.erasesize == 0x20000U &&
+				 off == 0x280000ULL && len == 0x20000ULL);
+		if (!g100p_env) {
+			fprintf(stderr, "REFUSED: /dev/mtd1 offset 0x%llx len 0x%llx < 0x300000 (u-boot code!)\n",
+				off, len);
+			close(fd);
+			return 3;
+		}
 	}
 	if (info.erasesize == 0 || (off % info.erasesize) != 0 || (len % info.erasesize) != 0) {
 		fprintf(stderr, "unaligned off=0x%llx len=0x%llx erasesize=0x%x\n", off, len, info.erasesize);

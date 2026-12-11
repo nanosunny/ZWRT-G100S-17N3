@@ -1,0 +1,164 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Scoped rpcd plugin for luci-app-zte-pon: replaces direct ubus file.exec/write
+# and the shared /tmp/.zte-pon-bind.req file with per-request stdin piping and
+# explicit read/write ACL boundaries.
+
+MGR="/usr/sbin/zte-pon-mgr"
+
+emit_json_escaped_stream() {
+	tr -d '\000-\010\013\014\016-\037' | awk '
+		function esc_ch(s, ch, rep,    out, pos) {
+			out = ""
+			while ((pos = index(s, ch)) > 0) {
+				out = out substr(s, 1, pos - 1) rep
+				s = substr(s, pos + 1)
+			}
+			return out s
+		}
+		BEGIN {
+			ORS = ""
+			bs = sprintf("%c", 92)
+			dq = sprintf("%c", 34)
+			cr = sprintf("%c", 13)
+			tb = sprintf("%c", 9)
+		}
+		{
+			s = esc_ch($0, bs, bs bs)
+			s = esc_ch(s, dq, bs dq)
+			s = esc_ch(s, cr, bs "r")
+			s = esc_ch(s, tb, bs "t")
+			if (NR > 1)
+				printf "%sn", bs
+			printf "%s", s
+		}
+	'
+}
+
+emit_json_escaped_file() {
+	emit_json_escaped_stream < "$1"
+}
+
+emit_json_escaped_str() {
+	printf '%s' "$1" | emit_json_escaped_stream
+}
+
+run_mgr() {
+	local subcmd="$1"
+	local use_stdin="${2:-0}"
+	local payload="${3:-}"
+	local tmpdir rc
+
+	umask 077
+	tmpdir="$(mktemp -d /tmp/zte-pon-rpc.XXXXXX 2>/dev/null)" || {
+		printf '{"code":1,"stdout":"","stderr":"failed to allocate temp dir"}\n'
+		return 0
+	}
+	trap 'rm -rf "$tmpdir"' EXIT INT TERM
+
+	if [ "$use_stdin" = "1" ]; then
+		printf '%s\n' "$payload" | "$MGR" "$subcmd" --stdin >"$tmpdir/out" 2>"$tmpdir/err"
+		rc=$?
+	else
+		"$MGR" "$subcmd" </dev/null >"$tmpdir/out" 2>"$tmpdir/err"
+		rc=$?
+	fi
+
+	printf '{"code":%d,"stdout":"' "$rc"
+	emit_json_escaped_file "$tmpdir/out"
+	printf '","stderr":"'
+	emit_json_escaped_file "$tmpdir/err"
+	printf '"}\n'
+
+	rm -rf "$tmpdir"
+	trap - EXIT INT TERM
+}
+
+run_bind_cmd() {
+	local subcmd="$1"
+	local input payload=""
+
+	input="$(cat)"
+	if [ -n "$input" ] && command -v jsonfilter >/dev/null 2>&1; then
+		payload="$(printf '%s' "$input" | jsonfilter -e '@.payload' 2>/dev/null || true)"
+	fi
+	run_mgr "$subcmd" 1 "$payload"
+}
+
+case "$1" in
+list)
+	cat <<'EOF'
+{
+	"status_json": {},
+	"bind_context": {},
+	"l2br_json": {},
+	"l2br": {},
+	"status": {},
+	"events": {},
+	"hw_regs": {},
+	"capture_omci": {},
+	"capture_omci_json": {},
+	"apply": {},
+	"reinit": {},
+	"register": {},
+	"stop": {},
+	"calibrate": {},
+	"sync_factory": {},
+	"backup_param": {},
+	"backup_calib": {},
+	"collect_debug": {},
+	"bind_wan": { "payload": "string" },
+	"bind_iptv": { "payload": "string" },
+	"bind_bridge": { "payload": "string" },
+	"unbind_bridge": { "payload": "string" },
+	"cleanup_download": { "path": "string" }
+}
+EOF
+	;;
+call)
+	case "$2" in
+	status_json)       run_mgr status-json ;;
+	bind_context)      run_mgr bind-context ;;
+	l2br_json)         run_mgr l2br-json ;;
+	l2br)              run_mgr l2br ;;
+	status)            run_mgr status ;;
+	events)            run_mgr events ;;
+	hw_regs)           run_mgr hw-regs ;;
+	capture_omci)      run_mgr capture-omci ;;
+	capture_omci_json) run_mgr capture-omci-json ;;
+	apply)             run_mgr apply ;;
+	reinit)            run_mgr reinit ;;
+	register)          run_mgr register ;;
+	stop)              run_mgr stop ;;
+	calibrate)         run_mgr calibrate ;;
+	sync_factory)      run_mgr sync-factory ;;
+	backup_param)      run_mgr backup-param ;;
+	backup_calib)      run_mgr backup-calib ;;
+	collect_debug)     run_mgr collect-debug ;;
+	bind_wan)          run_bind_cmd bind-wan ;;
+	bind_iptv)         run_bind_cmd bind-iptv ;;
+	bind_bridge)       run_bind_cmd bind-bridge ;;
+	unbind_bridge)     run_bind_cmd unbind-bridge ;;
+	cleanup_download)
+		input="$(cat)"
+		path=""
+		if [ -n "$input" ] && command -v jsonfilter >/dev/null 2>&1; then
+			path="$(printf '%s' "$input" | jsonfilter -e '@.path' 2>/dev/null || true)"
+		fi
+		case "$path" in
+		/tmp/zte-pon-debug.tar.gz|/tmp/zte-pon-mtd-param.bin|/tmp/zte-pon-mtd-calib.bin)
+			rm -f "$path" 2>/dev/null || true
+			printf '{"ok":true}\n'
+			;;
+		*)
+			printf '{"ok":false,"error":"%s"}\n' "$(emit_json_escaped_str "path not allowed")"
+			;;
+		esac
+		;;
+	*)
+		printf '{"code":1,"stdout":"","stderr":"unknown method"}\n'
+		;;
+	esac
+	;;
+esac

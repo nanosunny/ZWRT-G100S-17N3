@@ -81,7 +81,7 @@ do_zte_ubi_overlay_prepare() {
 	# Never fall through to destructive ubiformat/flash_erase/ubirmvol on
 	# shared-UBI boards whose permanent SquashFS rootfs resides inside `ubi`.
 	case "$board" in
-		zte,g100s-17n3|zte,f7005mv3|zte,zx279133-sr1010-max|zte,g7615|zte,g7615-cu|zte,g7615-ct)
+		zte,g100s-17n3|zte,g100p-17n3-256m|zte,f7005mv3|zte,zx279133-sr1010-max|zte,g7615|zte,g7615-cu|zte,g7615-ct)
 			echo "zx279133-preinit: shared-UBI board $board without visible rootfs volume; refusing destructive recovery" > /dev/kmsg
 			zte_ubi_ensure_nodes
 			return 0

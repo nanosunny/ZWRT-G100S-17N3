@@ -1,0 +1,134 @@
+Subject: [PATCH] net: phy: mxl-gpy: soft-reset external GPY PHYs before config_init
+
+---
+--- a/drivers/net/phy/mxl-gpy.c
++++ b/drivers/net/phy/mxl-gpy.c
+@@ -1126,6 +1126,24 @@
+ 	stats->rx_errors = priv->rx_errors;
+ }
+ 
++static int gpy_soft_reset(struct phy_device *phydev)
++{
++	int ret;
++
++	/*
++	 * Clear BMCR_PDOWN before asserting BMCR_RESET so an interface
++	 * down->up cycle (phy_suspend() -> phy_init_hw() before phy_resume())
++	 * never issues BMCR_RESET while PDOWN is set, and reset any
++	 * bootloader-configured host SGMII/2500BASE-X state before
++	 * config_init() runs.
++	 */
++	ret = phy_clear_bits(phydev, MII_BMCR, BMCR_PDOWN);
++	if (ret < 0)
++		return ret;
++
++	return genphy_soft_reset(phydev);
++}
++
+ static struct phy_driver gpy_drivers[] = {
+ 	{
+ 		PHY_ID_MATCH_MODEL(PHY_ID_GPY2xx),
+@@ -1133,6 +1151,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1160,6 +1179,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1186,6 +1206,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1213,6 +1234,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy21x_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1239,6 +1261,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy21x_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1265,6 +1288,7 @@
+ 		.name		= "Maxlinear Ethernet GPY212B",
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy21x_config_init,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.probe		= gpy_probe,
+@@ -1292,6 +1316,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy21x_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1319,6 +1344,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy21x_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1345,6 +1371,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy21x_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1371,6 +1398,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1392,6 +1420,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1413,6 +1442,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,
+@@ -1434,6 +1464,7 @@
+ 		.get_features	= genphy_c45_pma_read_abilities,
+ 		.config_init	= gpy_config_init,
+ 		.probe		= gpy_probe,
++		.soft_reset	= gpy_soft_reset,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,
+ 		.suspend	= genphy_suspend,

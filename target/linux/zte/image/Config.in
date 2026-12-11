@@ -1,12 +1,11 @@
 if TARGET_zte
 
-config ZTE_ONU_SINGLE_PROFILE
-	bool
-	default y if TARGET_zte_zx279133_DEVICE_star_sg350h || TARGET_zte_zx279133_DEVICE_zte_f7005mv3 || TARGET_zte_zx279133_DEVICE_zte_g7615 || TARGET_zte_zx279133_DEVICE_zte_g100s-17n3 || TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
-
+# Profile-role symbols derive automatically from each Device/*'s
+# DEVICE_PACKAGES (via target-metadata.pl's `select DEFAULT_<pkg>`), so adding
+# new routers or PON ONUs never requires editing image/Config.in.
 config ZTE_SEPARATE_INITRAMFS
 	bool
-	default y if ZTE_ONU_SINGLE_PROFILE || TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010-max
+	default y if !TARGET_MULTI_PROFILE && (DEFAULT_ubi-utils || DEFAULT_kmod-zte-npu-pon)
 
 config USES_SEPARATE_INITRAMFS
 	default y if ZTE_SEPARATE_INITRAMFS || TARGET_MULTI_PROFILE
@@ -33,6 +32,12 @@ config ZTE_ZX279133_PLATFORM_COMMON
 	select PACKAGE_zte-core
 	select PACKAGE_kmod-nf-flow
 	select PACKAGE_kmod-nft-offload
+	select PACKAGE_kmod-nft-compat
+	select PACKAGE_kmod-ipt-core
+	select PACKAGE_kmod-ipt-conntrack
+	select PACKAGE_kmod-ipt-conntrack-extra
+	select PACKAGE_kmod-ipt-ipopt
+	select PACKAGE_kmod-ipt-ipset
 	select PACKAGE_kmod-nf-nat6
 	select PACKAGE_kmod-ipip
 	select PACKAGE_kmod-ip6-tunnel
@@ -64,21 +69,21 @@ config ZTE_ZX279133_PLATFORM_COMMON
 config ZTE_ZX279133_ROUTER_DSA_DEPS
 	bool
 	depends on TARGET_zte_zx279133
-	default y if TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010 || TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010-max || (!TARGET_PER_DEVICE_ROOTFS && (TARGET_DEVICE_zte_zx279133_DEVICE_zte_zxslc-sr1010 || TARGET_DEVICE_zte_zx279133_DEVICE_zte_zxslc-sr1010-max))
+	default y if DEFAULT_kmod-zte-rtl8372n
 	select PACKAGE_kmod-zte-rtl8372n
 	select PACKAGE_zte-fwslot
 
 config ZTE_ZX279133_ROUTER_DUALSLOT_DEPS
 	bool
 	depends on TARGET_zte_zx279133
-	default y if TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010 || (!TARGET_PER_DEVICE_ROOTFS && TARGET_DEVICE_zte_zx279133_DEVICE_zte_zxslc-sr1010)
+	default y if DEFAULT_zte-sr1010-shared-overlay
 	select PACKAGE_zte-sr1010-shared-overlay
 	select PACKAGE_luci-app-zte-fwslot if PACKAGE_luci-mod-admin-full
 
 config ZTE_ZX279133_ROUTER_UBI_DEPS
 	bool
 	depends on TARGET_zte_zx279133
-	default y if TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010-max || (!TARGET_PER_DEVICE_ROOTFS && TARGET_DEVICE_zte_zx279133_DEVICE_zte_zxslc-sr1010-max)
+	default y if DEFAULT_ubi-utils
 	select PACKAGE_mtd
 	select PACKAGE_ubi-utils
 	select PACKAGE_nand-utils
@@ -86,7 +91,7 @@ config ZTE_ZX279133_ROUTER_UBI_DEPS
 config ZTE_ZX279133_ROUTER_SQM_DEPS
 	bool
 	depends on TARGET_zte_zx279133
-	default y if (TARGET_zte_zx279133 && !TARGET_MULTI_PROFILE) || (!TARGET_PER_DEVICE_ROOTFS && (TARGET_DEVICE_zte_zx279133_DEVICE_zte_zxslc-sr1010 || TARGET_DEVICE_zte_zx279133_DEVICE_zte_zxslc-sr1010-max || TARGET_DEVICE_zte_zx279133_DEVICE_star_sg350h || TARGET_DEVICE_zte_zx279133_DEVICE_zte_f7005mv3 || TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615 || TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100s-17n3))
+	default y if DEFAULT_npu-qos
 	select PACKAGE_npu-qos
 	select PACKAGE_sqm-npu-policy
 	select PACKAGE_luci-app-zte-sqm if PACKAGE_luci-mod-admin-full
@@ -94,7 +99,7 @@ config ZTE_ZX279133_ROUTER_SQM_DEPS
 config ZTE_ZX279133_ONU_PON_DEPS
 	bool
 	depends on TARGET_zte_zx279133
-	default y if ZTE_ONU_SINGLE_PROFILE || (!TARGET_PER_DEVICE_ROOTFS && (TARGET_DEVICE_zte_zx279133_DEVICE_star_sg350h || TARGET_DEVICE_zte_zx279133_DEVICE_zte_f7005mv3 || TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615 || TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100s-17n3))
+	default y if DEFAULT_kmod-zte-npu-pon
 	select PACKAGE_kmod-zte-direct-ge
 	select PACKAGE_kmod-zte-npu-pon
 	select PACKAGE_zte-pon-tools

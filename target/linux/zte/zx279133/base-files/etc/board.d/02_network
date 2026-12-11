@@ -105,6 +105,15 @@ discover_direct_ports() {
 		nppt_name="$(dt_read_label "$NPPT_DT" "eth0")"
 	fi
 
+	# Companion switch (ZX279201): the 2.5G user port is the kernel
+	# companion LAN netdev (`lan1`); the SoC XMAC0 conduit is the internal
+	# transport (`eth0`) and must not be bridged.  Only boards that
+	# describe a separate companion LAN port opt in.
+	if [ -e "$NPPT_DT/zte,companion-lan" ]; then
+		ports="$(add_unique_port "$ports" "lan1")"
+		nppt_name=""
+	fi
+
 	# Keep natural lan1..lan4 ordering when XMAC (&nppt) itself is labeled lan1.
 	case "$nppt_name" in
 	wan) wan_port="$nppt_name" ;;
@@ -164,6 +173,14 @@ else
 	else
 		ucidef_set_interface_lan "$lan_devs"
 	fi
+fi
+
+# ZX279201 companion boards: the SoC XMAC0 conduit (eth0) carries all lan1
+# traffic but is not a bridge port. Bind it to an unaddressed interface so
+# netifd keeps it administratively up across network reloads (otherwise a
+# reload that releases eth0 takes lan1 down with it).
+if [ -e "$NPPT_DT/zte,companion-lan" ]; then
+	ucidef_set_interface "zx201_conduit" device "$(dt_read_label "$NPPT_DT" "eth0")" protocol "none"
 fi
 
 board_config_flush

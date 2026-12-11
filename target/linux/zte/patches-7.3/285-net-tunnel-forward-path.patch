@@ -315,7 +315,7 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  static void ipip6_dev_free(struct net_device *dev)
 --- a/net/xfrm/xfrm_interface_core.c
 +++ b/net/xfrm/xfrm_interface_core.c
-@@ -736,12 +736,54 @@
+@@ -744,12 +744,54 @@
  	return READ_ONCE(xi->p.link);
  }
  

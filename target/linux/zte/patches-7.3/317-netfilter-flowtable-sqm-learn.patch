@@ -40,7 +40,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	atomic64_t sqm_bytes[FLOW_OFFLOAD_DIR_MAX];
 +	atomic64_t sqm_pkts[FLOW_OFFLOAD_DIR_MAX];
 +	atomic64_t sqm_pend_bytes[FLOW_OFFLOAD_DIR_MAX];
-+	atomic_t sqm_pend_pkts[FLOW_OFFLOAD_DIR_MAX];
++	atomic64_t sqm_pend_pkts[FLOW_OFFLOAD_DIR_MAX];
 +	unsigned long sqm_mac_flush_ts;
 +	unsigned long sqm_probe_ts;
 +	u16 sqm_cap_cookie;
@@ -488,7 +488,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  }
  EXPORT_SYMBOL_GPL(flow_offload_teardown);
  
-@@ -655,8 +664,11 @@
+@@ -656,8 +665,11 @@
  {
  	bool teardown;
  
@@ -501,7 +501,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  
  	teardown = test_bit(NF_FLOW_TEARDOWN, &flow->flags);
  
-@@ -664,15 +676,18 @@
+@@ -665,15 +677,18 @@
  	    nf_ct_is_dying(flow->ct) ||
  	    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple) ||
  	    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple) ||
@@ -522,7 +522,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  	if (teardown) {
  		if (test_bit(NF_FLOW_HW, &flow->flags)) {
  			if (!test_bit(NF_FLOW_HW_DYING, &flow->flags))
-@@ -704,6 +719,21 @@
+@@ -705,6 +720,21 @@
  	nf_flow_table_iterate(flow_table, nf_flow_offload_gc_step, NULL);
  }
  
@@ -544,7 +544,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  static void nf_flow_offload_work_gc(struct work_struct *work)
  {
  	struct nf_flowtable *flow_table;
-@@ -719,7 +749,7 @@
+@@ -720,7 +750,7 @@
  	now = ktime_to_ms(ktime_get_boottime());
  	sample = !flow_table->clients_polled_ms ||
  		 now - flow_table->clients_polled_ms >= 3000;
@@ -553,7 +553,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  		flow_table->clients_aggregate_stats =
  			nf_flow_offload_stats_aggregate(flow_table);
  	nf_flow_table_iterate(flow_table, nf_flow_offload_gc_step,
-@@ -1042,12 +1072,18 @@
+@@ -1043,12 +1073,18 @@
  		free_percpu(net->ft.stat);
  		return -ENOMEM;
  	}
@@ -1082,7 +1082,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  
 --- /dev/null
 +++ b/net/netfilter/nf_flow_table_sqm.c
-@@ -0,0 +1,8135 @@
+@@ -0,0 +1,7827 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NPU-SQM v5: 1000-slot PPU SRAM L3/L4/L7 DPI integration (D-07 + D-11),
@@ -1116,6 +1116,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +#include <linux/mm.h>
 +#include <linux/module.h>
 +#include <linux/netdevice.h>
++#include <linux/percpu.h>
 +#include <linux/proc_fs.h>
 +#include <linux/rcupdate.h>
 +#include <linux/seq_file.h>
@@ -1184,8 +1185,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +
 +#define NF_SQM_RULE_ACT_LIMIT		32
 +#define NF_SQM_DPI_BYTES		64
-+#define NF_SQM_UDP_SIG_MAX		256
 +#define NF_SQM_TLS_BYTES		512
++#define NF_SQM_UDP_SIG_MAX		NF_SQM_TLS_BYTES
 +#define NF_SQM_LINEAR_TLS_MAX		1500U
 +#define NF_SQM_MAX_PORTS_PER_CLIENT	8U
 +
@@ -1206,41 +1207,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	NF_SQM_CAT_SYS		= 12,	/* 系统控制 */
 +};
 +
-+/* Reserved Built-in Kernel / D-11 Protocol App IDs (1..63; OAF DB uses >= 100) */
-+enum nf_sqm_builtin_app_id {
-+	NF_SQM_APP_UNKNOWN	= 0,
-+	NF_SQM_APP_PURE_ACK	= 1,
-+	NF_SQM_APP_DNS		= 2,
-+	NF_SQM_APP_NTP_DHCP	= 3,
-+	NF_SQM_APP_DOT_DOH	= 4,
-+	NF_SQM_APP_SSH_RDP	= 5,
-+	NF_SQM_APP_WEBRTC_STUN	= 6,
-+	NF_SQM_APP_VPN_TUN	= 7,
-+	NF_SQM_APP_GAME_KING	= 8,
-+	NF_SQM_APP_GAME_PUBG	= 9,
-+	NF_SQM_APP_GAME_GENSHIN	= 10,
-+	NF_SQM_APP_GAME_LOL	= 11,
-+	NF_SQM_APP_GAME_VALVE	= 12,
-+	NF_SQM_APP_GAME_CONSOLE	= 13,
-+	NF_SQM_APP_CLOUD_GAME	= 14,
-+	NF_SQM_APP_LIVE_STREAM	= 15,
-+	NF_SQM_APP_QUIC_WEB	= 16,
-+	NF_SQM_APP_HTTPS_WEB	= 17,
-+	NF_SQM_APP_HTTP_WEB	= 18,
-+	NF_SQM_APP_MEETING_IM	= 19,
-+	NF_SQM_APP_NAS_SMB	= 20,
-+	NF_SQM_APP_FTP_ARIA2	= 21,
-+	NF_SQM_APP_BT_TCP	= 22,
-+	NF_SQM_APP_BT_DHT_UTP	= 23,
-+	NF_SQM_APP_BT_TRACKER	= 24,
-+	NF_SQM_APP_ED2K_KAD	= 25,
-+	NF_SQM_APP_THUNDER_PCDN	= 26,
-+	NF_SQM_APP_GAME_NARAKA	= 27,
-+	NF_SQM_APP_GAME_MC	= 28,
-+	NF_SQM_APP_GAME_UDP_GEN	= 29,
-+	NF_SQM_APP_CLOUD_SYNC	= 30,
-+	NF_SQM_APP_CDN_BULK	= 31,
-+};
++#define NF_SQM_APP_UNKNOWN		0U
 +
 +enum nf_sqm_mac_pol_action {
 +	NF_SQM_MAC_POL_NONE	= 0,
@@ -1256,45 +1223,6 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	NF_SQM_AUDIT_QUOTA_HIT	= 3,
 +	NF_SQM_AUDIT_DOH_GUARD	= 4,
 +	NF_SQM_AUDIT_PCDN_ALERT	= 5,
-+};
-+
-+struct nf_sqm_hw_dpi_desc {
-+	u8		cat_id;
-+	u8		defer_l7;
-+	u8		queue;
-+	u16		app_id;
-+	const char	*tag_name;
-+};
-+
-+static const struct nf_sqm_hw_dpi_desc nf_sqm_hw_dpi_map[NF_SQM_HW_DPI_MAX_CODE] = {
-+	[1]  = { NF_SQM_CAT_SYS,      1, 1, NF_SQM_APP_PURE_ACK,     "hw_pure_ack" },
-+	[2]  = { NF_SQM_CAT_SYS,      0, 0, NF_SQM_APP_DNS,          "hw_dns" },
-+	[3]  = { NF_SQM_CAT_SYS,      0, 0, NF_SQM_APP_NTP_DHCP,     "hw_ntp_dhcp" },
-+	[4]  = { NF_SQM_CAT_SYS,      0, 0, NF_SQM_APP_DOT_DOH,      "hw_dot" },
-+	[5]  = { NF_SQM_CAT_WORK,     0, 1, NF_SQM_APP_SSH_RDP,      "hw_ssh_remote" },
-+	[6]  = { NF_SQM_CAT_REALTIME, 0, 1, NF_SQM_APP_WEBRTC_STUN,  "hw_stun_voip" },
-+	[7]  = { NF_SQM_CAT_PROXY,    0, 1, NF_SQM_APP_VPN_TUN,      "hw_vpn_ipsec" },
-+	[8]  = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_KING,    "hw_wzry" },
-+	[9]  = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_PUBG,    "hw_pubg" },
-+	[10] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_GENSHIN, "hw_genshin" },
-+	[11] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_LOL,     "hw_lol_val" },
-+	[12] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_VALVE,   "hw_cs2_steam" },
-+	[13] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_CONSOLE, "hw_console" },
-+	[14] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_CLOUD_GAME,   "hw_cloud_game" },
-+	[15] = { NF_SQM_CAT_LIVE,     0, 2, NF_SQM_APP_LIVE_STREAM,  "hw_rtmp_rtsp" },
-+	[16] = { NF_SQM_CAT_WEB,      1, 3, NF_SQM_APP_QUIC_WEB,     "hw_quic" },
-+	[17] = { NF_SQM_CAT_WEB,      1, 3, NF_SQM_APP_HTTPS_WEB,    "hw_tls_https" },
-+	[18] = { NF_SQM_CAT_WEB,      1, 4, NF_SQM_APP_HTTP_WEB,     "hw_http" },
-+	[19] = { NF_SQM_CAT_REALTIME, 0, 1, NF_SQM_APP_MEETING_IM,   "hw_meeting" },
-+	[20] = { NF_SQM_CAT_CLOUD,    0, 5, NF_SQM_APP_NAS_SMB,      "hw_nas_smb" },
-+	[21] = { NF_SQM_CAT_DOWN,     0, 5, NF_SQM_APP_FTP_ARIA2,    "hw_ftp_aria2" },
-+	[22] = { NF_SQM_CAT_P2P,      0, 7, NF_SQM_APP_BT_TCP,       "hw_bt_tcp" },
-+	[23] = { NF_SQM_CAT_P2P,      0, 7, NF_SQM_APP_BT_DHT_UTP,   "hw_bt_dht" },
-+	[24] = { NF_SQM_CAT_P2P,      0, 7, NF_SQM_APP_BT_TRACKER,   "hw_bt_tracker" },
-+	[25] = { NF_SQM_CAT_P2P,      0, 7, NF_SQM_APP_ED2K_KAD,     "hw_ed2k_kad" },
-+	[26] = { NF_SQM_CAT_P2P,      0, 7, NF_SQM_APP_THUNDER_PCDN, "hw_thunder" },
-+	[27] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_NARAKA,  "hw_naraka" },
-+	[28] = { NF_SQM_CAT_GAME,     0, 1, NF_SQM_APP_GAME_MC,      "hw_minecraft" },
 +};
 +
 +/*
@@ -1600,6 +1528,16 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	atomic64_t		bytes;
 +};
 +
++/* On-demand kvzalloc() staging buffer for atomic OAF reload (0 B permanent RAM) */
++struct nf_sqm_oaf_stage {
++	u32				domains_count;
++	u32				custom_domains_count;
++	struct nf_sqm_domain_entry	domains[NF_SQM_MAX_DOMAINS];
++	u32				sigs_count;
++	u32				custom_sigs_count;
++	struct nf_sqm_sig_entry		sigs[NF_SQM_MAX_SIGS];
++};
++
 +struct nf_sqm_net {
 +	spinlock_t			lock;
 +	spinlock_t			ct_tags_lock;
@@ -1609,7 +1547,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	u8				enabled;
 +	u8				sensitivity;
 +	u8				ds_bt_mode;
-+	u8				trust_dscp;	/* 0=off, 1=all, 2=whitelist */
++	u8				trust_dscp;	/* 0=off, 1=whitelist, 2=all_lan */
 +	u8				wash_dscp_up;
 +	u8				wash_dscp_down;
 +	s32				tz_offset_min;
@@ -1718,21 +1656,52 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	u32				audit_head;
 +	u32				audit_count;
 +	struct nf_sqm_audit_entry	audit_ring[NF_SQM_MAX_AUDIT_RING];
++
++	struct nf_sqm_oaf_stage		*oaf_stage;
++	u8				ct_tag_rr;
 +};
 +static_assert(sizeof(struct nf_sqm_net) <= 500000);
++static_assert(NF_SQM_UDP_SIG_MAX <= NF_SQM_TLS_BYTES);
 +
 +static const struct nf_sqm_hw_accel_ops __rcu *nf_sqm_hw_ops __read_mostly;
 +static DEFINE_MUTEX(nf_sqm_hw_ops_lock);
++static DEFINE_MUTEX(nf_sqm_ctl_mutex);
++static DEFINE_PER_CPU(u8[NF_SQM_TLS_BYTES], nf_sqm_tls_scratch);
 +
-+static void nf_sqm_hw_sync_port(u16 port, u8 hint)
++static inline bool nf_sqm_split_active(const struct nf_sqm_net *sqm)
 +{
-+	const struct nf_sqm_hw_accel_ops *ops;
++	return sqm && READ_ONCE(sqm->enabled) &&
++	       (READ_ONCE(sqm->domains_count) > 0U ||
++		READ_ONCE(sqm->sigs_count) > 0U);
++}
 +
-+	rcu_read_lock();
-+	ops = rcu_dereference(nf_sqm_hw_ops);
-+	if (ops && ops->sync_port_hint)
-+		ops->sync_port_hint(port, hint);
-+	rcu_read_unlock();
++static inline bool nf_sqm_mark_is_explicit(u32 raw_mark, u8 flags)
++{
++	if ((raw_mark & NF_SQM_LEGACY_MASK) == NF_SQM_LEGACY_PREFIX)
++		return true;
++	return (flags & (NF_SQM_F_PINNED | NF_SQM_F_FAST | NF_SQM_F_BT)) != 0U;
++}
++
++static u8 nf_sqm_ct_hash_q8(const struct nf_conn *ct)
++{
++	const struct nf_conntrack_tuple *t;
++	u32 h;
++
++	if (!ct)
++		return 4U;
++	t = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
++	h = jhash2((const u32 *)&t->src.u3, 4,
++		   ((__force u32)t->src.u.all << 16) ^
++		   (__force u32)t->dst.u.all ^ t->dst.protonum);
++	return (u8)(h & 7U);
++}
++
++static __maybe_unused void nf_sqm_hw_sync_port(u16 port, u8 hint)
++{
++	(void)port;
++	(void)hint;
++	if (0) {
++	}
 +}
 +
 +static u32 nf_sqm_hw_cap_limit(void)
@@ -1922,7 +1891,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return false;
 +	used_s = r->day_sec;
 +	used_b = r->day_bytes;
-+	if ((r->quota_min && used_s >= r->quota_min * 60U) ||
++	if ((r->quota_min && (u64)used_s >= (u64)r->quota_min * 60ULL) ||
 +	    (r->quota_mb && used_b >= ((u64)r->quota_mb << 20))) {
 +		if (is_quota_hit)
 +			*is_quota_hit = true;
@@ -1931,22 +1900,37 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	return false;
 +}
 +
++static inline bool nf_sqm_ct_is_udp443(const struct nf_conn *ct)
++{
++	const struct nf_conntrack_tuple *t;
++
++	if (!ct)
++		return false;
++	t = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
++	return t->dst.protonum == IPPROTO_UDP &&
++	       (t->dst.u.udp.port == htons(443) ||
++		t->src.u.udp.port == htons(443));
++}
++
 +/* Caller holds sqm->lock. Evaluates whole-MAC active policy only. */
 +static u8 nf_sqm_mac_eval_policy_locked(struct nf_sqm_net *sqm,
 +					const u8 mac[ETH_ALEN],
-+					u64 *up_kbps_out, u64 *down_kbps_out)
++					u64 *up_kbps_out, u64 *down_kbps_out,
++					u8 *target_q_out)
 +{
 +	s64 day;
 +	u16 wday, slot48;
 +	u32 min_of_day, i;
 +	bool clk_ok;
-+	u8 best = NF_SQM_MAC_POL_NONE;
++	u8 best = NF_SQM_MAC_POL_NONE, best_q = 1U;
 +	u64 best_up = 0, best_dn = 0;
 +
 +	if (up_kbps_out)
 +		*up_kbps_out = 0;
 +	if (down_kbps_out)
 +		*down_kbps_out = 0;
++	if (target_q_out)
++		*target_q_out = 1U;
 +	if (!sqm->mac_rules_count || !is_valid_ether_addr(mac))
 +		return NF_SQM_MAC_POL_NONE;
 +
@@ -1962,31 +1946,46 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			continue;
 +		if (!nf_sqm_rule_quota_ready(r, day, clk_ok, NULL))
 +			continue;
-+		/* Precedence: BLOCK (1) > LOW (2) > VIP/QUEUE (3/4) */
++		/* Precedence: BLOCK (1) > LOW (2, stricter wins) > VIP/QUEUE (3/4, lower q wins) */
 +		if (r->action == NF_SQM_MAC_POL_BLOCK)
 +			return NF_SQM_MAC_POL_BLOCK;
-+		if (r->action == NF_SQM_MAC_POL_LOW &&
-+		    best != NF_SQM_MAC_POL_LOW) {
-+			best = NF_SQM_MAC_POL_LOW;
-+			best_up = r->up_kbps ? r->up_kbps : 128ULL;
-+			best_dn = r->down_kbps ? r->down_kbps : 128ULL;
++		if (r->action == NF_SQM_MAC_POL_LOW) {
++			u64 rup = r->up_kbps ? r->up_kbps : 128ULL;
++			u64 rdn = r->down_kbps ? r->down_kbps : 128ULL;
++
++			if (best != NF_SQM_MAC_POL_LOW ||
++			    rdn < best_dn || (rdn == best_dn && rup < best_up)) {
++				best = NF_SQM_MAC_POL_LOW;
++				best_up = rup;
++				best_dn = rdn;
++			}
 +		} else if ((r->action == NF_SQM_MAC_POL_VIP ||
 +			    r->action == NF_SQM_MAC_POL_QUEUE) &&
-+			   best == NF_SQM_MAC_POL_NONE) {
-+			best = NF_SQM_MAC_POL_VIP;
++			   best != NF_SQM_MAC_POL_LOW) {
++			u8 rq = (r->action == NF_SQM_MAC_POL_QUEUE) ?
++				(r->flags & NF_SQM_RULE_F_QMASK) :
++				((r->flags & NF_SQM_RULE_F_QMASK) ?
++				 (r->flags & NF_SQM_RULE_F_QMASK) : 1U);
++
++			if (best == NF_SQM_MAC_POL_NONE || rq < best_q) {
++				best = r->action;
++				best_q = rq;
++			}
 +		}
 +	}
 +	if (up_kbps_out)
 +		*up_kbps_out = best_up;
 +	if (down_kbps_out)
 +		*down_kbps_out = best_dn;
++	if (target_q_out)
++		*target_q_out = best_q;
 +	return best;
 +}
 +
 +/* Caller holds sqm->lock. Evaluates fine-grained L7 + anti-evasion + quota policy. */
 +static u8 nf_sqm_mac_eval_l7_locked(struct nf_sqm_net *sqm,
 +				    const u8 mac[ETH_ALEN],
-+				    u8 cat_id, u16 app_id,
++				    u8 cat_id, u16 app_id, bool is_udp443,
 +				    u64 *up_kbps_out, u64 *down_kbps_out,
 +				    u8 *target_q_out, u8 *audit_ev_out,
 +				    u8 *cap_cat_out, u16 *cap_app_out)
@@ -1994,7 +1993,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	s64 day;
 +	u16 wday, slot48;
 +	u32 min_of_day, i;
-+	bool clk_ok;
++	bool clk_ok, best_is_l7 = false;
 +	u8 best = NF_SQM_MAC_POL_NONE, best_q = 1U, best_ev = 0U, best_cc = 0U;
 +	u16 best_ca = 0U;
 +	u64 best_up = 0, best_dn = 0;
@@ -2018,16 +2017,21 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				  &slot48, &clk_ok);
 +	for (i = 0; i < sqm->mac_rules_count; i++) {
 +		const struct nf_sqm_mac_policy_rule *r = &sqm->mac_rules[i];
-+		bool qhit = false;
++		bool qhit = false, r_is_l7;
 +
 +		if (!r->used || !ether_addr_equal(r->mac, mac))
 +			continue;
 +		if (!nf_sqm_mac_rule_time_match(r, wday, min_of_day, clk_ok))
 +			continue;
 +		if ((r->flags & NF_SQM_RULE_F_GUARD_DOH) &&
-+		    (app_id == NF_SQM_APP_DOT_DOH || cat_id == NF_SQM_CAT_PROXY)) {
++		    cat_id == NF_SQM_CAT_PROXY) {
 +			if (audit_ev_out)
 +				*audit_ev_out = NF_SQM_AUDIT_DOH_GUARD;
++			return NF_SQM_MAC_POL_BLOCK;
++		}
++		if ((r->flags & NF_SQM_RULE_F_QUIC_DROP) && is_udp443) {
++			if (audit_ev_out)
++				*audit_ev_out = NF_SQM_AUDIT_APP_BLOCK;
 +			return NF_SQM_MAC_POL_BLOCK;
 +		}
 +		if (!nf_sqm_rule_l7_matches(r, cat_id, app_id))
@@ -2041,25 +2045,61 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +						       NF_SQM_AUDIT_APP_BLOCK;
 +			return NF_SQM_MAC_POL_BLOCK;
 +		}
-+		if (r->action == NF_SQM_MAC_POL_LOW &&
-+		    best != NF_SQM_MAC_POL_LOW) {
-+			best = NF_SQM_MAC_POL_LOW;
-+			best_up = r->up_kbps ? r->up_kbps : 256ULL;
-+			best_dn = r->down_kbps ? r->down_kbps : 512ULL;
-+			best_ev = qhit ? NF_SQM_AUDIT_QUOTA_HIT :
-+					 NF_SQM_AUDIT_APP_LIMIT;
-+			if (nf_sqm_rule_has_l7_filter(r)) {
-+				best_ca = app_id;
-+				best_cc = app_id ? 0U : cat_id;
++		r_is_l7 = nf_sqm_rule_has_l7_filter(r);
++		if (r->action == NF_SQM_MAC_POL_LOW) {
++			u64 rup = r->up_kbps ? r->up_kbps : 256ULL;
++			u64 rdn = r->down_kbps ? r->down_kbps : 512ULL;
++			bool take = (best != NF_SQM_MAC_POL_LOW) ||
++				    (r_is_l7 && !best_is_l7) ||
++				    (r_is_l7 == best_is_l7 &&
++				     (rdn < best_dn ||
++				      (rdn == best_dn && rup < best_up)));
++
++			if (take) {
++				best = NF_SQM_MAC_POL_LOW;
++				best_is_l7 = r_is_l7;
++				best_up = rup;
++				best_dn = rdn;
++				best_ev = qhit ? NF_SQM_AUDIT_QUOTA_HIT :
++						 NF_SQM_AUDIT_APP_LIMIT;
++				best_ca = 0U;
++				best_cc = 0U;
++				if (r_is_l7) {
++					bool matched_app = false;
++
++					if (app_id > 0U) {
++						unsigned int k;
++
++						for (k = 0; k < NF_SQM_RULE_APPS_MAX &&
++							    r->app_ids[k]; k++) {
++							if (r->app_ids[k] == app_id) {
++								matched_app = true;
++								break;
++							}
++						}
++					}
++					if (matched_app)
++						best_ca = app_id;
++					else
++						best_cc = cat_id;
++				}
 +			}
 +		} else if ((r->action == NF_SQM_MAC_POL_VIP ||
 +			    r->action == NF_SQM_MAC_POL_QUEUE) &&
-+			   best == NF_SQM_MAC_POL_NONE) {
-+			best = r->action;
-+			best_q = (r->action == NF_SQM_MAC_POL_QUEUE) ?
-+				 (r->flags & NF_SQM_RULE_F_QMASK) :
-+				 ((r->flags & NF_SQM_RULE_F_QMASK) ?
-+				  (r->flags & NF_SQM_RULE_F_QMASK) : 1U);
++			   best != NF_SQM_MAC_POL_LOW) {
++			u8 rq = (r->action == NF_SQM_MAC_POL_QUEUE) ?
++				(r->flags & NF_SQM_RULE_F_QMASK) :
++				((r->flags & NF_SQM_RULE_F_QMASK) ?
++				 (r->flags & NF_SQM_RULE_F_QMASK) : 1U);
++			bool take = (best == NF_SQM_MAC_POL_NONE) ||
++				    (r_is_l7 && !best_is_l7) ||
++				    (r_is_l7 == best_is_l7 && rq < best_q);
++
++			if (take) {
++				best = r->action;
++				best_is_l7 = r_is_l7;
++				best_q = rq;
++			}
 +		}
 +	}
 +	if (up_kbps_out)
@@ -2284,19 +2324,32 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			}
 +		}
 +
-+		for (i = 0; i < NF_SQM_MAC_TOP_APPS; i++) {
-+			if (!m->apps[i].bytes && !m->apps[i].hits) {
-+				min_idx = i;
++		{
++			u32 stale_idx = NF_SQM_MAC_TOP_APPS;
++			u64 stale_bytes = U64_MAX;
++
++			for (i = 0; i < NF_SQM_MAC_TOP_APPS; i++) {
++				if (!m->apps[i].bytes && !m->apps[i].hits) {
++					min_idx = i;
++					goto fill_app;
++				}
++				if (now_sec >= m->apps[i].last_sec &&
++				    (now_sec - m->apps[i].last_sec) > 300U &&
++				    m->apps[i].bytes < stale_bytes) {
++					stale_bytes = m->apps[i].bytes;
++					stale_idx = i;
++				}
++				if (m->apps[i].bytes < min_bytes) {
++					min_bytes = m->apps[i].bytes;
++					min_idx = i;
++				}
++			}
++			if (stale_idx < NF_SQM_MAC_TOP_APPS) {
++				min_idx = stale_idx;
 +				goto fill_app;
 +			}
-+			if (m->apps[i].bytes < min_bytes) {
-+				min_bytes = m->apps[i].bytes;
-+				min_idx = i;
-+			}
-+		}
-+		if (bytes < min_bytes && !count_hit) {
-+			m->apps[min_idx].bytes += bytes;
-+			return;
++			if (bytes <= min_bytes)
++				return;
 +		}
 +
 +fill_app:
@@ -2331,46 +2384,68 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				     const struct nf_conn *ct)
 +{
 +	unsigned long key = (unsigned long)ct;
-+	u32 idx;
++	u32 base, step;
 +
 +	if (!key)
 +		return;
-+	idx = hash_long(key, 9) & (NF_SQM_CT_TAG_SLOTS - 1U);
++	base = (hash_long(key, 9) & (NF_SQM_CT_TAG_SLOTS - 1U)) & ~3U;
 +	spin_lock_bh(&sqm->ct_tags_lock);
-+	if (sqm->ct_tags[idx].ct_key == key)
-+		memset(&sqm->ct_tags[idx], 0, sizeof(sqm->ct_tags[idx]));
++	for (step = 0; step < 4U; step++) {
++		u32 idx = (base + step) & (NF_SQM_CT_TAG_SLOTS - 1U);
++
++		if (sqm->ct_tags[idx].ct_key == key)
++			memset(&sqm->ct_tags[idx], 0, sizeof(sqm->ct_tags[idx]));
++	}
 +	spin_unlock_bh(&sqm->ct_tags_lock);
 +}
 +
 +static void nf_sqm_ct_tag_save(struct nf_sqm_net *sqm, const struct nf_conn *ct,
 +			       u8 mac_slot, u16 mac_gen, u8 cat_id, u16 app_id)
 +{
-+	u32 idx;
++	u32 base, step, target = 0;
++	int empty_slot = -1;
++	bool found = false;
 +	unsigned long key = (unsigned long)ct;
 +	u16 th;
 +
 +	if (!key || (!mac_slot && !cat_id && !app_id))
 +		return;
 +	th = nf_sqm_ct_tuple_hash16(ct);
-+	idx = hash_long(key, 9) & (NF_SQM_CT_TAG_SLOTS - 1U);
++	base = (hash_long(key, 9) & (NF_SQM_CT_TAG_SLOTS - 1U)) & ~3U;
 +	spin_lock_bh(&sqm->ct_tags_lock);
-+	if (sqm->ct_tags[idx].ct_key != key ||
-+	    sqm->ct_tags[idx].tuple_hash != th) {
-+		sqm->ct_tags[idx].ct_key = key;
-+		sqm->ct_tags[idx].tuple_hash = th;
-+		sqm->ct_tags[idx].mac_slot = mac_slot;
-+		sqm->ct_tags[idx].mac_gen = mac_gen;
-+		sqm->ct_tags[idx].cat_id = cat_id;
-+		sqm->ct_tags[idx].app_id = app_id;
++	for (step = 0; step < 4U; step++) {
++		u32 idx = (base + step) & (NF_SQM_CT_TAG_SLOTS - 1U);
++
++		if (sqm->ct_tags[idx].ct_key == key &&
++		    sqm->ct_tags[idx].tuple_hash == th) {
++			target = idx;
++			found = true;
++			break;
++		}
++		if (empty_slot < 0 && !sqm->ct_tags[idx].ct_key)
++			empty_slot = (int)idx;
++	}
++	if (!found) {
++		if (empty_slot >= 0)
++			target = (u32)empty_slot;
++		else
++			target = (base + (sqm->ct_tag_rr++ & 3U)) &
++				 (NF_SQM_CT_TAG_SLOTS - 1U);
++		sqm->ct_tags[target].ct_key = key;
++		sqm->ct_tags[target].tuple_hash = th;
++		sqm->ct_tags[target].mac_slot = mac_slot;
++		sqm->ct_tags[target].mac_gen = mac_gen;
++		sqm->ct_tags[target].cat_id = cat_id;
++		sqm->ct_tags[target].app_id = app_id;
 +	} else {
 +		if (mac_slot) {
-+			sqm->ct_tags[idx].mac_slot = mac_slot;
-+			sqm->ct_tags[idx].mac_gen = mac_gen;
++			sqm->ct_tags[target].mac_slot = mac_slot;
++			sqm->ct_tags[target].mac_gen = mac_gen;
 +		}
 +		if (cat_id)
-+			sqm->ct_tags[idx].cat_id = cat_id;
++			sqm->ct_tags[target].cat_id = cat_id;
 +		if (app_id)
-+			sqm->ct_tags[idx].app_id = app_id;
++			sqm->ct_tags[target].app_id = app_id;
 +	}
 +	spin_unlock_bh(&sqm->ct_tags_lock);
 +}
@@ -2380,7 +2455,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			       u8 *mac_slot, u16 *mac_gen,
 +			       u8 *cat_id, u16 *app_id)
 +{
-+	u32 idx;
++	u32 base, step;
 +	unsigned long key = (unsigned long)ct;
 +	u16 th;
 +
@@ -2391,14 +2466,19 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (!key)
 +		return;
 +	th = nf_sqm_ct_tuple_hash16(ct);
-+	idx = hash_long(key, 9) & (NF_SQM_CT_TAG_SLOTS - 1U);
++	base = (hash_long(key, 9) & (NF_SQM_CT_TAG_SLOTS - 1U)) & ~3U;
 +	spin_lock_bh(&sqm->ct_tags_lock);
-+	if (sqm->ct_tags[idx].ct_key == key &&
-+	    sqm->ct_tags[idx].tuple_hash == th) {
-+		*mac_slot = sqm->ct_tags[idx].mac_slot;
-+		*mac_gen = sqm->ct_tags[idx].mac_gen;
-+		*cat_id = sqm->ct_tags[idx].cat_id;
-+		*app_id = sqm->ct_tags[idx].app_id;
++	for (step = 0; step < 4U; step++) {
++		u32 idx = (base + step) & (NF_SQM_CT_TAG_SLOTS - 1U);
++
++		if (sqm->ct_tags[idx].ct_key == key &&
++		    sqm->ct_tags[idx].tuple_hash == th) {
++			*mac_slot = sqm->ct_tags[idx].mac_slot;
++			*mac_gen = sqm->ct_tags[idx].mac_gen;
++			*cat_id = sqm->ct_tags[idx].cat_id;
++			*app_id = sqm->ct_tags[idx].app_id;
++			break;
++		}
 +	}
 +	spin_unlock_bh(&sqm->ct_tags_lock);
 +}
@@ -2500,7 +2580,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +}
 +
 +/* Caller holds sqm->lock. Caches SNI/L7 app identity for parallel CDN/QUIC streams. */
-+static void nf_sqm_ep_cache_put_locked(struct nf_sqm_net *sqm, u8 family,
++static noinline void nf_sqm_ep_cache_put_locked(struct nf_sqm_net *sqm, u8 family,
 +				       const struct nf_sqm_addr *lan_ip,
 +				       const struct nf_sqm_addr *peer_ip,
 +				       u16 peer_port, u8 cat_id, u16 app_id,
@@ -2556,21 +2636,23 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (!found_free)
 +		victim = found_non_custom ? oldest_nc_idx : oldest_any_idx;
 +
-+	sqm->ep_cache[victim] = (struct nf_sqm_ep_cache_entry){
-+		.used = 1,
-+		.family = family,
-+		.cat_id = cat_id,
-+		.queue = q & 7U,
-+		.flags = flags,
-+		.custom = custom,
-+		.app_id = app_id,
-+		.peer_port = peer_port,
-+		.meta = meta & NF_SQM_FIN_BULK,
-+		.lru_seq = seq,
-+		.lan_ip = *lan_ip,
-+		.peer_ip = *peer_ip,
-+		.expires = now + 180UL * HZ,
-+	};
++	{
++		struct nf_sqm_ep_cache_entry *ve = &sqm->ep_cache[victim];
++
++		ve->used = 1;
++		ve->family = family;
++		ve->cat_id = cat_id;
++		ve->queue = q & 7U;
++		ve->flags = flags;
++		ve->custom = custom;
++		ve->app_id = app_id;
++		ve->peer_port = peer_port;
++		ve->meta = meta & NF_SQM_FIN_BULK;
++		ve->lru_seq = seq;
++		ve->lan_ip = *lan_ip;
++		ve->peer_ip = *peer_ip;
++		ve->expires = now + 180UL * HZ;
++	}
 +}
 +
 +static const struct nf_sqm_ep_cache_entry *
@@ -2701,7 +2783,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	return true;
 +}
 +
-+static u8 nf_sqm_web_queue_ct(const struct nf_conn *ct)
++static __maybe_unused u8 nf_sqm_web_queue_ct(const struct nf_conn *ct)
 +{
 +	const struct nf_conntrack_tuple *t =
 +		&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
@@ -2719,7 +2801,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	return 3 + (h % 3);
 +}
 +
-+static int nf_sqm_resolve_wan_ifindex(struct net *net, struct nf_sqm_net *sqm)
++static noinline int nf_sqm_resolve_wan_ifindex(struct net *net, struct nf_sqm_net *sqm)
 +{
 +	unsigned long now, resolved_at;
 +	struct net_device *dev;
@@ -2770,6 +2852,21 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	return false;
 +}
 +
++static inline bool nf_sqm_dev_is_tunnel(const struct net_device *dev)
++{
++	return dev && (dev->type == ARPHRD_NONE ||
++		       (dev->flags & IFF_POINTOPOINT));
++}
++
++static inline bool nf_sqm_dev_name_is_wan(const struct net_device *dev)
++{
++	return dev->type == ARPHRD_PPP ||
++	       !strncmp(dev->name, "pppoe-", 6) ||
++	       !strncmp(dev->name, "wan", 3) ||
++	       !strcmp(dev->name, "pon") ||
++	       !strncmp(dev->name, "pon.", 4);
++}
++
 +static bool nf_sqm_dev_is_wan(struct net *net, struct nf_sqm_net *sqm,
 +			      const struct net_device *dev)
 +{
@@ -2778,16 +2875,10 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (!dev)
 +		return false;
 +	wan_ifidx = nf_sqm_resolve_wan_ifindex(net, sqm);
-+	if (wan_ifidx > 0)
-+		return nf_sqm_netdev_matches_ifidx(dev, wan_ifidx) ||
-+		       dev->type == ARPHRD_PPP ||
-+		       !strncmp(dev->name, "pppoe-", 6);
-+	if (dev->type == ARPHRD_PPP)
++	if (wan_ifidx > 0 && nf_sqm_netdev_matches_ifidx(dev, wan_ifidx))
 +		return true;
-+	if (!strncmp(dev->name, "pppoe-", 6) || !strncmp(dev->name, "wan", 3) ||
-+	    !strcmp(dev->name, "pon") || !strncmp(dev->name, "pon.", 4))
-+		return true;
-+	return false;
++	/* Also match dual-stack native IPv6 WAN (wan or pon) alongside pppoe-wan */
++	return nf_sqm_dev_name_is_wan(dev);
 +}
 +
 +static bool nf_sqm_dev_matches_wan_idx(const struct net_device *dev,
@@ -2795,13 +2886,38 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +{
 +	if (!dev)
 +		return false;
-+	if (dev->type == ARPHRD_PPP || !strncmp(dev->name, "pppoe-", 6))
++	if (wan_ifidx > 0 && nf_sqm_netdev_matches_ifidx(dev, wan_ifidx))
 +		return true;
-+	if (wan_ifidx > 0)
-+		return nf_sqm_netdev_matches_ifidx(dev, wan_ifidx);
-+	return !strncmp(dev->name, "wan", 3) ||
-+	       !strcmp(dev->name, "pon") ||
-+	       !strncmp(dev->name, "pon.", 4);
++	return nf_sqm_dev_name_is_wan(dev);
++}
++
++static bool nf_sqm_tuple_matches_tunnel(struct net *net,
++					const struct flow_offload_tuple *t)
++{
++	struct net_device *dev;
++	bool matched = false;
++
++	if (t->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
++		rcu_read_lock();
++		if (t->out.encap_ifidx) {
++			dev = dev_get_by_index_rcu(net, t->out.encap_ifidx);
++			if (nf_sqm_dev_is_tunnel(dev))
++				matched = true;
++		}
++		if (!matched && t->out.ifidx &&
++		    t->out.ifidx != t->out.encap_ifidx) {
++			dev = dev_get_by_index_rcu(net, t->out.ifidx);
++			if (nf_sqm_dev_is_tunnel(dev))
++				matched = true;
++		}
++		rcu_read_unlock();
++		return matched;
++	}
++	if ((t->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH ||
++	     t->xmit_type == FLOW_OFFLOAD_XMIT_XFRM) &&
++	    t->dst_cache && nf_sqm_dev_is_tunnel(t->dst_cache->dev))
++		return true;
++	return false;
 +}
 +
 +static bool nf_sqm_tuple_matches_wan(struct net *net,
@@ -2877,6 +2993,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (test_bit(NF_FLOW_DNAT, &flow->flags) &&
 +	    !test_bit(NF_FLOW_SNAT, &flow->flags))
 +		return dir == FLOW_OFFLOAD_DIR_REPLY;
++
++	/* UnNATed VPN (WireGuard/TUN) fallback: treat tunnel egress as WAN side */
++	if (nf_sqm_tuple_matches_tunnel(net, t))
++		return true;
++	if (nf_sqm_tuple_matches_tunnel(net, &flow->tuplehash[other].tuple))
++		return false;
 +
 +	return dir == FLOW_OFFLOAD_DIR_ORIGINAL;
 +}
@@ -2972,7 +3094,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +}
 +
 +/* Caller holds sqm->lock. */
-+static struct nf_sqm_port_entry *
++static __maybe_unused struct nf_sqm_port_entry *
 +nf_sqm_port_lookup_locked(struct nf_sqm_net *sqm, u8 family,
 +			  const struct nf_sqm_addr *lan_ip, u16 port,
 +			  unsigned long now)
@@ -3006,7 +3128,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +}
 +
 +/* Caller holds sqm->lock. */
-+static void nf_sqm_port_learn_locked(struct nf_sqm_net *sqm, u8 family,
++static __maybe_unused void nf_sqm_port_learn_locked(struct nf_sqm_net *sqm, u8 family,
 +				     const struct nf_sqm_addr *lan_ip,
 +				     u16 port, bool lan_init, u8 source,
 +				     unsigned long now)
@@ -3123,7 +3245,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +}
 +
 +/* Caller holds sqm->lock. */
-+static void nf_sqm_client_mark_bt_locked(struct nf_sqm_net *sqm,
++static __maybe_unused void nf_sqm_client_mark_bt_locked(struct nf_sqm_net *sqm,
 +					 u8 family,
 +					 const struct nf_sqm_addr *lan_ip,
 +					 u8 reason, unsigned long now)
@@ -3150,12 +3272,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		c->p2p_until = now + ttl;
 +}
 +
-+static bool nf_sqm_is_web_port(u16 p)
++static __maybe_unused bool nf_sqm_is_web_port(u16 p)
 +{
 +	return p == 80 || p == 443 || p == 8080 || p == 8443;
 +}
 +
-+static bool nf_sqm_is_control_port(u16 p)
++static __maybe_unused bool nf_sqm_is_control_port(u16 p)
 +{
 +	return p == 53 || p == 123 || p == 67 || p == 68 ||
 +	       p == 546 || p == 547 || p == 853;
@@ -3170,7 +3292,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	       p == 500 || p == 4500 || p == 1701;
 +}
 +
-+static bool nf_sqm_client_record_fanout_locked(struct nf_sqm_net *sqm,
++static __maybe_unused bool nf_sqm_client_record_fanout_locked(struct nf_sqm_net *sqm,
 +					       u8 family,
 +					       const struct nf_sqm_addr *lan_ip,
 +					       const struct nf_sqm_addr *peer_ip,
@@ -3265,6 +3387,59 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return (ip6h && ip6h->version == 6) ? ipv6_get_dsfield(ip6h) : 0;
 +	}
 +	return 0;
++}
++
++static bool nf_sqm_dscp_to_queue(u8 dscp, u8 *q, u8 *flags, u16 *meta)
++{
++	switch (dscp) {
++	case 46: /* EF: VoIP / ultra-low-latency voice */
++	case 48: /* CS6: network control */
++	case 56: /* CS7 */
++		*q = 0U;
++		*flags = NF_SQM_F_FAST;
++		*meta = NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
++		return true;
++	case 40: /* CS5 */
++	case 44: /* VOICE-ADMIT */
++	case 34: /* AF41 */
++	case 36: /* AF42 */
++	case 38: /* AF43 */
++		*q = 1U;
++		*flags = NF_SQM_F_FAST;
++		*meta = NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
++		return true;
++	case 32: /* CS4 */
++	case 26: /* AF31 */
++	case 28: /* AF32 */
++	case 30: /* AF33 */
++		*q = 2U;
++		*flags = NF_SQM_F_FAST;
++		*meta = NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
++		return true;
++	case 18: /* AF21 */
++	case 20: /* AF22 */
++	case 22: /* AF23 */
++	case 24: /* CS3 */
++		*q = 3U;
++		*flags = NF_SQM_F_FAST;
++		*meta = NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
++		return true;
++	case 10: /* AF11 */
++	case 12: /* AF12 */
++	case 14: /* AF13 */
++		*q = 6U;
++		*flags = NF_SQM_F_FAST;
++		*meta = NF_SQM_FIN_BULK | NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
++		return true;
++	case 8:  /* CS1 */
++	case 1:  /* LE (RFC 8622 Lower Effort) */
++		*q = 7U;
++		*flags = NF_SQM_F_FAST | NF_SQM_F_BT;
++		*meta = NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
++		return true;
++	default:
++		return false;
++	}
 +}
 +
 +static unsigned int nf_sqm_copy_host_tail(const u8 *raw, unsigned int raw_len,
@@ -3793,11 +3968,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +					    uri, uri_len, 0);
 +}
 +
-+/* Check if a custom L7 signature could match this tuple once payload arrives. */
++/* Check if any loaded OAF L7 signature could match this tuple once payload arrives. */
 +static bool nf_sqm_sig_needs_l7_match(const struct nf_sqm_sig_entry *s,
-+				      u8 l4proto, u16 lan_port, u16 peer_port)
++				      u8 l4proto, u16 lan_port, u16 peer_port,
++				      bool custom_only)
 +{
-+	if (!s->used || !s->custom)
++	if (!s->used || (custom_only && !s->custom))
 +		return false;
 +	if (!s->pred_count && !s->req_len && !s->host_len)
 +		return false;
@@ -3810,38 +3986,42 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	return true;
 +}
 +
-+static bool nf_sqm_has_pending_custom_l7_locked(struct nf_sqm_net *sqm,
-+						u8 l4proto, u16 lan_port,
-+						u16 peer_port)
++static bool nf_sqm_has_pending_l7_locked(struct nf_sqm_net *sqm,
++					 u8 l4proto, u16 lan_port,
++					 u16 peer_port, bool custom_only)
 +{
 +	struct nf_sqm_sig_entry *s;
-+	unsigned int pidx;
++	unsigned int pidx, cidx;
++	u32 doms = custom_only ? sqm->custom_domains_count : sqm->domains_count;
++	u32 sigs = custom_only ? sqm->custom_sigs_count : sqm->sigs_count;
 +
-+	if (sqm->custom_domains_count > 0 && l4proto == IPPROTO_TCP &&
-+	    (nf_sqm_is_web_port(peer_port) || peer_port == 853))
++	if (doms > 0 && l4proto == IPPROTO_TCP)
 +		return true;
-+	if (!sqm->custom_sigs_count)
++	if (!sigs)
 +		return false;
 +
 +	if (peer_port) {
 +		hash_for_each_possible(sqm->sigs_dport_ht, s, dport_node,
 +				       jhash_1word(peer_port, 0x53514d20U)) {
 +			if (nf_sqm_sig_needs_l7_match(s, l4proto, lan_port,
-+						      peer_port))
++						      peer_port, custom_only))
 +				return true;
 +		}
 +	}
 +	pidx = nf_sqm_proto_wild_idx(l4proto);
-+	if (pidx != 0U) {
-+		list_for_each_entry(s, &sqm->sigs_wild[1][pidx], wild_list) {
++	for (cidx = custom_only ? 1U : 0U; cidx <= 1U; cidx++) {
++		if (pidx != 0U) {
++			list_for_each_entry(s, &sqm->sigs_wild[cidx][pidx], wild_list) {
++				if (nf_sqm_sig_needs_l7_match(s, l4proto, lan_port,
++							      peer_port, custom_only))
++					return true;
++			}
++		}
++		list_for_each_entry(s, &sqm->sigs_wild[cidx][0], wild_list) {
 +			if (nf_sqm_sig_needs_l7_match(s, l4proto, lan_port,
-+						      peer_port))
++						      peer_port, custom_only))
 +				return true;
 +		}
-+	}
-+	list_for_each_entry(s, &sqm->sigs_wild[1][0], wild_list) {
-+		if (nf_sqm_sig_needs_l7_match(s, l4proto, lan_port, peer_port))
-+			return true;
 +	}
 +	return false;
 +}
@@ -3878,9 +4058,9 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	}
 +}
 +
-+/* Caller holds sqm->lock. Auto-provisions a GROUP PLCR cap for MAC LOW-rate policy. */
-+static void nf_sqm_ensure_mac_low_cap_locked(struct nf_sqm_net *sqm, u8 family,
-+					     const struct nf_sqm_addr *lan_ip,
++/* Caller holds sqm->lock. Auto-provisions a per-MAC shared GROUP PLCR cap for whole-MAC LOW policy. */
++static void nf_sqm_ensure_mac_low_cap_locked(struct nf_sqm_net *sqm,
++					     const u8 mac[ETH_ALEN],
 +					     u64 up_kbps, u64 down_kbps,
 +					     unsigned long now)
 +{
@@ -3891,6 +4071,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	int free_idx = -1;
 +	u32 i, new_dirs = nf_sqm_cap_dirs(up_bps, dn_bps);
 +
++	if (!mac || !is_valid_ether_addr(mac))
++		return;
 +	nf_sqm_reap_caps_locked(sqm, now);
 +	for (i = 0; i < NF_SQM_MAX_FLOW_CAPS; i++) {
 +		struct nf_sqm_flow_cap *c = &sqm->flow_caps[i];
@@ -3900,14 +4082,29 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				free_idx = (int)i;
 +			continue;
 +		}
-+		if (c->scope == NF_SQM_CAP_GROUP && c->family == family &&
++		if (c->scope == NF_SQM_CAP_GROUP && c->any_lan && c->has_mac &&
 +		    !c->l4proto && !c->lan_port && !c->peer_port &&
-+		    !c->has_peer_ip &&
-+		    nf_sqm_addr_equal(family, &c->lan_ip, lan_ip)) {
++		    !c->has_peer_ip && !c->cat_id && !c->app_id &&
++		    ether_addr_equal(c->mac, mac)) {
 +			if (!c->auto_mac_pol)
-+				return; /* Respect explicit user flow-cap */
++				return; /* Respect explicit user MAC flow-cap */
 +			if (c->up_rate_bytes_ps != up_bps ||
 +			    c->down_rate_bytes_ps != dn_bps) {
++				u32 old_dirs = nf_sqm_cap_dirs(c->up_rate_bytes_ps,
++							       c->down_rate_bytes_ps);
++
++				if (new_dirs > old_dirs &&
++				    sqm->cap_hw_dirs_used + (new_dirs - old_dirs) >
++				    nf_sqm_hw_cap_limit()) {
++					c->last_active = now;
++					return;
++				}
++				if (sqm->cap_hw_dirs_used >= old_dirs)
++					sqm->cap_hw_dirs_used =
++						sqm->cap_hw_dirs_used - old_dirs +
++						new_dirs;
++				else
++					sqm->cap_hw_dirs_used = new_dirs;
 +				c->up_rate_bytes_ps = up_bps;
 +				c->down_rate_bytes_ps = dn_bps;
 +				c->gen = nf_sqm_next_cap_seq_locked(sqm, NULL);
@@ -3928,10 +4125,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		memset(nc, 0, sizeof(*nc));
 +		nc->used = true;
 +		nc->auto_mac_pol = true;
++		nc->any_lan = true;
++		nc->has_mac = true;
++		ether_addr_copy(nc->mac, mac);
 +		nc->scope = NF_SQM_CAP_GROUP;
-+		nc->family = family;
++		nc->family = 0;
 +		nc->cookie = cookie;
-+		nc->lan_ip = *lan_ip;
 +		nc->up_rate_bytes_ps = up_bps;
 +		nc->down_rate_bytes_ps = dn_bps;
 +		nc->gen = seq;
@@ -3974,6 +4173,21 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				return;
 +			if (c->up_rate_bytes_ps != up_bps ||
 +			    c->down_rate_bytes_ps != dn_bps) {
++				u32 old_dirs = nf_sqm_cap_dirs(c->up_rate_bytes_ps,
++							       c->down_rate_bytes_ps);
++
++				if (new_dirs > old_dirs &&
++				    sqm->cap_hw_dirs_used + (new_dirs - old_dirs) >
++				    nf_sqm_hw_cap_limit()) {
++					c->last_active = now;
++					return;
++				}
++				if (sqm->cap_hw_dirs_used >= old_dirs)
++					sqm->cap_hw_dirs_used =
++						sqm->cap_hw_dirs_used - old_dirs +
++						new_dirs;
++				else
++					sqm->cap_hw_dirs_used = new_dirs;
 +				c->up_rate_bytes_ps = up_bps;
 +				c->down_rate_bytes_ps = dn_bps;
 +				c->gen = nf_sqm_next_cap_seq_locked(sqm, NULL);
@@ -4090,12 +4304,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +static void nf_sqm_flow_sync_cap(struct net *net, struct nf_sqm_net *sqm,
 +				 struct flow_offload *flow)
 +{
-+	bool orig_is_wan, swapped = false, clear_stale = false;
++	bool orig_is_wan, swapped = false;
 +	struct nf_sqm_addr lan_ip, peer_ip;
 +	u16 lan_port = 0, peer_port = 0;
-+	u16 old_cookie = 0, new_cookie = 0, prev_cookie = 0;
-+	u16 old_id = 0, new_id = 0, prev_id = 0;
-+	u16 flow_app = 0, tag_app = 0, tag_mgen = 0, cap_app = 0;
++	u16 new_cookie = 0, prev_cookie = 0;
++	u16 new_id = 0, prev_id = 0;
++	u16 flow_app = 0, tag_app = 0, tag_mgen = 0, mac_gen = 0, cap_app = 0;
 +	u8 family = 0, l4proto = 0, mac_slot = 0, mac_pol = NF_SQM_MAC_POL_NONE;
 +	u8 flow_cat = 0, tag_cat = 0, tag_mslot = 0, cap_cat = 0;
 +	const u8 *mac_ptr = NULL;
@@ -4127,9 +4341,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		flow->sqm_mac_slot = tag_mslot;
 +		flow->sqm_mac_gen = tag_mgen;
 +	}
-+	old_id = flow->sqm_cap_id;
-+	old_cookie = flow->sqm_cap_cookie;
 +	mac_slot = flow->sqm_mac_slot;
++	mac_gen = flow->sqm_mac_gen;
 +	flow_cat = flow->sqm_cat_id;
 +	flow_app = flow->sqm_app_id;
 +	spin_unlock_bh(&flow->hw_lock);
@@ -4140,12 +4353,16 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				    &lan_ip, &lan_port,
 +				    &peer_ip, &peer_port, &l4proto);
 +
++	/*
++	 * Lock order: sqm->lock -> flow->hw_lock (matches flow_deactivate) so
++	 * cap slot swapping and bound_flows accounting stay strictly atomic.
++	 */
 +	spin_lock_bh(&sqm->lock);
-+	if (mac_slot > 0 && mac_slot <= NF_SQM_MAX_MACS &&
-+	    sqm->macs_pool[mac_slot - 1U].used) {
++	if (nf_sqm_mac_slot_valid_locked(sqm, mac_slot, mac_gen)) {
 +		mac_ptr = sqm->macs_pool[mac_slot - 1U].mac;
 +		mac_pol = nf_sqm_mac_eval_l7_locked(
 +			sqm, mac_ptr, flow_cat, flow_app,
++			nf_sqm_ct_is_udp443(flow->ct),
 +			&low_up, &low_dn, NULL, NULL, &cap_cat, &cap_app);
 +		if (mac_pol == NF_SQM_MAC_POL_LOW) {
 +			if (cap_cat || cap_app)
@@ -4154,7 +4371,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +					low_up, low_dn, now);
 +			else
 +				nf_sqm_ensure_mac_low_cap_locked(
-+					sqm, family, &lan_ip, low_up, low_dn, now);
++					sqm, mac_ptr, low_up, low_dn, now);
 +		}
 +	}
 +	new_id = nf_sqm_match_flow_cap_locked(sqm, family, l4proto,
@@ -4162,63 +4379,54 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +					      &peer_ip, peer_port,
 +					      mac_ptr, flow_cat, flow_app,
 +					      mac_pol, now, &new_cookie);
-+	spin_unlock_bh(&sqm->lock);
-+
-+	if (new_id == old_id && new_cookie == old_cookie)
-+		return;
 +
 +	spin_lock_bh(&flow->hw_lock);
 +	if (flow->sqm_bound) {
 +		prev_id = flow->sqm_cap_id;
 +		prev_cookie = flow->sqm_cap_cookie;
-+		WRITE_ONCE(flow->sqm_cap_id, new_id);
-+		WRITE_ONCE(flow->sqm_cap_cookie, new_cookie);
-+		swapped = true;
++		if (prev_id != new_id || prev_cookie != new_cookie) {
++			WRITE_ONCE(flow->sqm_cap_id, new_id);
++			WRITE_ONCE(flow->sqm_cap_cookie, new_cookie);
++			swapped = true;
++		}
 +	}
 +	spin_unlock_bh(&flow->hw_lock);
 +
-+	if (!swapped)
-+		return;
++	if (swapped) {
++		if (prev_id > 0 && prev_id <= NF_SQM_MAX_FLOW_CAPS) {
++			struct nf_sqm_flow_cap *oc = &sqm->flow_caps[prev_id - 1];
 +
-+	spin_lock_bh(&sqm->lock);
-+	if (prev_id > 0 && prev_id <= NF_SQM_MAX_FLOW_CAPS) {
-+		struct nf_sqm_flow_cap *oc = &sqm->flow_caps[prev_id - 1];
-+
-+		if (oc->used && oc->cookie == prev_cookie) {
-+			if (oc->bound_flows > 0)
-+				oc->bound_flows--;
-+			oc->last_active = now;
++			if (oc->used && oc->cookie == prev_cookie) {
++				if (oc->bound_flows > 0)
++					oc->bound_flows--;
++				oc->last_active = now;
++			}
 +		}
-+	}
-+	if (new_id > 0 && new_id <= NF_SQM_MAX_FLOW_CAPS) {
-+		struct nf_sqm_flow_cap *nc = &sqm->flow_caps[new_id - 1];
++		if (new_id > 0 && new_id <= NF_SQM_MAX_FLOW_CAPS) {
++			struct nf_sqm_flow_cap *nc = &sqm->flow_caps[new_id - 1];
 +
-+		if (nc->used && nc->cookie == new_cookie) {
-+			if (nc->bound_flows < U32_MAX)
-+				nc->bound_flows++;
-+			nc->last_active = now;
-+		} else {
-+			clear_stale = true;
++			if (nc->used && nc->cookie == new_cookie) {
++				if (nc->bound_flows < U32_MAX)
++					nc->bound_flows++;
++				nc->last_active = now;
++			}
 +		}
 +	}
 +	spin_unlock_bh(&sqm->lock);
-+
-+	if (unlikely(clear_stale)) {
-+		spin_lock_bh(&flow->hw_lock);
-+		if (flow->sqm_cap_id == new_id &&
-+		    flow->sqm_cap_cookie == new_cookie) {
-+			WRITE_ONCE(flow->sqm_cap_id, 0);
-+			WRITE_ONCE(flow->sqm_cap_cookie, 0);
-+		}
-+		spin_unlock_bh(&flow->hw_lock);
-+	}
 +}
 +
-+static void nf_sqm_apply_mac_pol_mark(u8 mac_pol, u8 *q, u8 *flags, u16 *meta)
++static void nf_sqm_apply_mac_pol_mark(u8 mac_pol, u8 mac_pol_q,
++				      u8 *q, u8 *flags, u16 *meta)
 +{
 +	if (mac_pol == NF_SQM_MAC_POL_VIP) {
 +		if (*q > 1U)
 +			*q = 1U;
++		*flags = (*flags & ~NF_SQM_F_BT) |
++			 NF_SQM_F_EXEMPT | NF_SQM_F_PINNED | NF_SQM_F_FAST;
++		*meta &= ~(NF_SQM_FIN_BULK | NF_SQM_M_CANDIDATE |
++			   NF_SQM_FIN_UDP_PROBE | NF_SQM_FIN_WEB_PROBE);
++	} else if (mac_pol == NF_SQM_MAC_POL_QUEUE) {
++		*q = mac_pol_q & 7U;
 +		*flags = (*flags & ~NF_SQM_F_BT) |
 +			 NF_SQM_F_EXEMPT | NF_SQM_F_PINNED | NF_SQM_F_FAST;
 +		*meta &= ~(NF_SQM_FIN_BULK | NF_SQM_M_CANDIDATE |
@@ -4244,52 +4452,60 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	struct nf_sqm_net *sqm;
 +	struct nf_sqm_addr lan_ip, peer_ip;
 +	u16 lan_port = 0, peer_port = 0, meta_bits = 0, ect_flag = 0;
-+	u16 hw_hint13 = 0, app_id = 0, mac_gen = 0;
-+	u8 family = 0, l4proto = 0, q = 4, flags = 0, pkts = 0, dsfield;
++	u16 app_id = 0, mac_gen = 0;
++	u8 family = 0, l4proto = 0, q = 4U, flags = 0, pkts = 0, dsfield = 0;
 +	u8 mac_addr[ETH_ALEN], mac_slot = 0, cat_id = 0;
-+	u8 mac_pol = NF_SQM_MAC_POL_NONE, hw_code = 0;
++	u8 mac_pol = NF_SQM_MAC_POL_NONE, mac_pol_q = 1U;
 +	unsigned int payload_off = 0, avail = 0, inspect_len = 0, cap_bytes;
 +	unsigned int host_len = 0, uri_len = 0;
 +	char host_buf[NF_SQM_DOMAIN_LEN];
 +	char uri_buf[NF_SQM_SIG_REQ_LEN];
-+	bool is_tls_or_http = false, pkt_from_lan = false, has_mac = false;
-+	bool lan_init, had_mark, is_whitelisted = false, p2p_client = false;
-+	bool hw_valid = false, pending_custom_l7 = false, tls_truncated = false;
-+	u8 buf[NF_SQM_TLS_BYTES];
++	bool pkt_from_lan = false, has_mac = false, lan_init, had_mark;
++	bool sq_en, split_en, pending_custom_l7 = false, pending_any_l7 = false;
++	bool tls_truncated = false;
++	u8 *buf = this_cpu_ptr(nf_sqm_tls_scratch);
 +	const u8 *p = NULL;
 +	unsigned long now;
 +	u32 raw_mark;
 +
 +	if (unlikely(!net || !skb || !ct))
 +		return true;
-+	sqm = rcu_dereference_raw(net->ft.sqm);
-+	if (skb->zte_sqm_hint) {
-+		hw_hint13 = skb->zte_sqm_hint & NF_SQM_HW_HINT13_MASK;
++	if (skb->zte_sqm_hint)
 +		skb->zte_sqm_hint = 0;
-+		hw_valid = !!(hw_hint13 & NF_SQM_HW_HINT_VALID);
-+		hw_code = (u8)(hw_hint13 & 0x3fU);
-+		if (sqm && hw_valid)
-+			atomic64_inc(&sqm->hw_port_hints);
-+	}
++	sqm = rcu_dereference_raw(net->ft.sqm);
 +	if (!sqm)
 +		return true;
-+	{
-+		bool sq_en = !!READ_ONCE(sqm->enabled);
 +
-+		if (!sq_en && !READ_ONCE(sqm->mac_rules_count))
-+			return true;
++	sq_en = !!READ_ONCE(sqm->enabled);
++	split_en = nf_sqm_split_active(sqm);
++	if (!sq_en && !READ_ONCE(sqm->mac_rules_count)) {
++		if (READ_ONCE(ct->mark) == NF_SQM_MARK_L7_DROP)
++			WRITE_ONCE(ct->mark, 0U);
++		return true;
++	}
++
++	{
++		bool in_wan = nf_sqm_dev_is_wan(net, sqm, indev);
++		bool out_wan = nf_sqm_dev_is_wan(net, sqm, outdev);
 +
 +		now = jiffies;
-+		if (dir == IP_CT_DIR_ORIGINAL)
-+			lan_init = nf_sqm_dev_is_wan(net, sqm, outdev) ||
-+				   !nf_sqm_dev_is_wan(net, sqm, indev);
-+		else
-+			lan_init = nf_sqm_dev_is_wan(net, sqm, indev) ||
-+				   !nf_sqm_dev_is_wan(net, sqm, outdev);
-+		if ((ct->status & IPS_DST_NAT) && !(ct->status & IPS_SRC_NAT))
-+			lan_init = false;
-+		else if ((ct->status & IPS_SRC_NAT) && !(ct->status & IPS_DST_NAT))
-+			lan_init = true;
++		if (!in_wan && !out_wan && !(ct->status & IPS_NAT_MASK)) {
++			bool in_tun = nf_sqm_dev_is_tunnel(indev);
++			bool out_tun = nf_sqm_dev_is_tunnel(outdev);
++
++			if (in_tun == out_tun)
++				return true;
++			lan_init = (dir == IP_CT_DIR_ORIGINAL) ? out_tun : in_tun;
++		} else {
++			if (dir == IP_CT_DIR_ORIGINAL)
++				lan_init = out_wan || !in_wan;
++			else
++				lan_init = in_wan || !out_wan;
++			if ((ct->status & IPS_DST_NAT) && !(ct->status & IPS_SRC_NAT))
++				lan_init = false;
++			else if ((ct->status & IPS_SRC_NAT) && !(ct->status & IPS_DST_NAT))
++				lan_init = true;
++		}
 +
 +		pkt_from_lan = (dir == IP_CT_DIR_ORIGINAL) ? lan_init : !lan_init;
 +		nf_sqm_extract_endpoints_ct(ct, lan_init, &family, &lan_ip,
@@ -4298,23 +4514,43 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		if (family != NFPROTO_IPV4 && family != NFPROTO_IPV6)
 +			return true;
 +
++		if (sq_en &&
++		    (split_en || READ_ONCE(sqm->wash_dscp_up) ||
++		     READ_ONCE(sqm->wash_dscp_down))) {
++			dsfield = nf_sqm_extract_dsfield(skb, family);
++			if (dsfield & INET_ECN_MASK)
++				ect_flag = NF_SQM_FIN_ECT;
++		}
++
 +		raw_mark = READ_ONCE(ct->mark);
-+		if (raw_mark == NF_SQM_MARK_L7_DROP)
-+			return false;
-+		had_mark = nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts,
++		if (raw_mark == NF_SQM_MARK_L7_DROP &&
++		    !READ_ONCE(sqm->mac_rules_count)) {
++			WRITE_ONCE(ct->mark, 0U);
++			raw_mark = 0U;
++		}
++		had_mark = (raw_mark != NF_SQM_MARK_L7_DROP) &&
++			   nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts,
 +					      &meta_bits);
-+		if (had_mark)
++		if (had_mark || raw_mark == NF_SQM_MARK_L7_DROP)
 +			nf_sqm_ct_tag_load(sqm, ct, &mac_slot, &mac_gen,
 +					   &cat_id, &app_id);
 +		else if (!raw_mark && sq_en)
 +			nf_sqm_ct_tag_invalidate(sqm, ct);
 +
 +		has_mac = nf_sqm_extract_skb_lan_mac(skb, pkt_from_lan, mac_addr);
-+		if (sq_en && hw_valid && hw_code > 1U &&
-+		    hw_code < NF_SQM_HW_DPI_MAX_CODE &&
-+		    nf_sqm_hw_dpi_map[hw_code].app_id != 0 && !app_id) {
-+			cat_id = nf_sqm_hw_dpi_map[hw_code].cat_id;
-+			app_id = nf_sqm_hw_dpi_map[hw_code].app_id;
++		if (!has_mac && !mac_slot && !pkt_from_lan &&
++		    family == NFPROTO_IPV6 &&
++		    READ_ONCE(sqm->mac_rules_count) > 0 && skb_dst(skb)) {
++			struct neighbour *neigh = dst_neigh_lookup(skb_dst(skb),
++								   &lan_ip.v6);
++			if (neigh) {
++				if ((neigh->nud_state & NUD_VALID) &&
++				    is_valid_ether_addr(neigh->ha)) {
++					ether_addr_copy(mac_addr, neigh->ha);
++					has_mac = true;
++				}
++				neigh_release(neigh);
++			}
 +		}
 +
 +		if (has_mac || mac_slot ||
@@ -4350,31 +4586,58 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			if (mac_slot > 0) {
 +				mac_pol = nf_sqm_mac_eval_policy_locked(
 +					sqm, sqm->macs_pool[mac_slot - 1U].mac,
-+					&low_up, &low_dn);
++					&low_up, &low_dn, &mac_pol_q);
 +				if (sq_en && mac_pol == NF_SQM_MAC_POL_LOW)
 +					nf_sqm_ensure_mac_low_cap_locked(
-+						sqm, family, &lan_ip,
++						sqm, sqm->macs_pool[mac_slot - 1U].mac,
 +						low_up, low_dn, now);
 +			}
 +			spin_unlock_bh(&sqm->lock);
 +		}
 +
-+		/* Time-scheduled MAC block: never admit into flowtable or NPU ZCAM! */
-+		if (mac_pol == NF_SQM_MAC_POL_BLOCK)
-+			return false;
-+		if (!sq_en || (raw_mark && !had_mark)) {
++		if (mac_pol == NF_SQM_MAC_POL_BLOCK ||
++		    raw_mark == NF_SQM_MARK_L7_DROP) {
 +			if (mac_slot)
 +				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen,
 +						   cat_id, app_id);
++			return false;
++		}
++		/*
++		 * Strict Dual Gate: when SQM is disabled OR zero OAF rules are
++		 * loaded (!split_en), never perform L7 observation or built-in
++		 * queue classification; admit immediately on packet 1.
++		 * If hardware DSCP wash is enabled, only stamp NF_SQM_FIN_ECT
++		 * (flags=0, non-explicit) on ECN-capable flows so wash skips them.
++		 */
++		if (!split_en || (raw_mark && !had_mark)) {
++			if (!split_en && !raw_mark && ect_flag && sq_en &&
++			    (READ_ONCE(sqm->wash_dscp_up) ||
++			     READ_ONCE(sqm->wash_dscp_down)))
++				WRITE_ONCE(ct->mark,
++					   nf_sqm_encode_final_mark(
++						   nf_sqm_ct_hash_q8(ct), 0U,
++						   NF_SQM_FIN_ECT));
++			if (mac_slot) {
++				if (sq_en) {
++					spin_lock_bh(&sqm->lock);
++					nf_sqm_mac_acct_locked(
++						sqm, mac_slot, !pkt_from_lan,
++						nf_sqm_ct_hash_q8(ct), cat_id,
++						app_id, 1ULL, skb->len, false, now);
++					spin_unlock_bh(&sqm->lock);
++				}
++				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen,
++						   cat_id, app_id);
++			}
 +			return true;
 +		}
 +	}
 +
-+	dsfield = nf_sqm_extract_dsfield(skb, family);
-+	if (dsfield & 0x03U)
-+		ect_flag = NF_SQM_FIN_ECT;
 +	if (had_mark && (flags & (NF_SQM_F_FINAL | NF_SQM_F_FAST |
 +				  NF_SQM_F_PINNED | NF_SQM_F_EXEMPT))) {
++		if (ect_flag && (flags & NF_SQM_F_FINAL) &&
++		    !(meta_bits & NF_SQM_FIN_ECT))
++			WRITE_ONCE(ct->mark, raw_mark | NF_SQM_FIN_ECT);
 +		if (mac_slot) {
 +			spin_lock_bh(&sqm->lock);
 +			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
@@ -4383,61 +4646,55 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			spin_unlock_bh(&sqm->lock);
 +			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
 +		}
-+		if (ect_flag && !(meta_bits & NF_SQM_FIN_ECT) &&
-+		    (raw_mark & NF_SQM_LEGACY_MASK) != NF_SQM_LEGACY_PREFIX) {
-+			u16 extra = meta_bits | ect_flag;
-+
-+			if (q == 6 && !(flags & NF_SQM_F_EXEMPT))
-+				extra |= NF_SQM_FIN_BULK;
-+			WRITE_ONCE(ct->mark,
-+				   nf_sqm_encode_final_mark(q, flags, extra));
-+		} else if (q == 6 && !(flags & NF_SQM_F_EXEMPT) &&
-+			   !(meta_bits & NF_SQM_FIN_BULK) &&
-+			   (raw_mark & NF_SQM_LEGACY_MASK) != NF_SQM_LEGACY_PREFIX) {
-+			WRITE_ONCE(ct->mark,
-+				   nf_sqm_encode_final_mark(
-+					   q, flags, meta_bits | NF_SQM_FIN_BULK));
-+		}
 +		return true;
 +	}
 +
-+	if (!had_mark)
-+		q = nf_sqm_web_queue_ct(ct);
++	if (!had_mark && READ_ONCE(sqm->whitelist_count) > 0) {
++		bool wl_hit;
++
++		spin_lock_bh(&sqm->lock);
++		wl_hit = nf_sqm_is_whitelisted_locked(sqm, family, &lan_ip);
++		if (wl_hit && mac_slot)
++			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
++					       nf_sqm_ct_hash_q8(ct), cat_id,
++					       app_id, 1ULL, skb->len, false, now);
++		spin_unlock_bh(&sqm->lock);
++		if (wl_hit) {
++			u8 wq = nf_sqm_ct_hash_q8(ct), wf = NF_SQM_F_EXEMPT;
++			u16 wm = ect_flag;
++			u8 td = READ_ONCE(sqm->trust_dscp);
++
++			if (pkt_from_lan && td >= 1U) {
++				u8 dq = 4U, df = 0U;
++				u16 dm = 0U;
++
++				if (nf_sqm_dscp_to_queue(dsfield >> 2, &dq, &df, &dm)) {
++					wq = dq;
++					wf = NF_SQM_F_EXEMPT | NF_SQM_F_FAST;
++					wm = dm | ect_flag;
++				}
++			}
++			atomic64_inc(&sqm->whitelist_hits);
++			if (mac_slot)
++				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen,
++						   cat_id, app_id);
++			WRITE_ONCE(ct->mark,
++				   nf_sqm_encode_final_mark(wq, wf, wm));
++			return true;
++		}
++	}
++
 +	if (pkts < NF_SQM_PKT_MAX)
 +		pkts++;
 +
-+	/* Inspect L7 payload early & cross-check pure ACK vs SACK/keepalive! */
 +	if (thoff < skb->len) {
 +		if (l4proto == IPPROTO_TCP) {
 +			struct tcphdr _tcph, *tcph;
 +
 +			tcph = skb_header_pointer(skb, thoff, sizeof(_tcph), &_tcph);
 +			if (tcph && tcph->doff >= 5 &&
-+			    thoff + (unsigned int)tcph->doff * 4 <= skb->len) {
++			    thoff + (unsigned int)tcph->doff * 4 <= skb->len)
 +				payload_off = thoff + (unsigned int)tcph->doff * 4;
-+				if (skb->len == payload_off && tcph->ack &&
-+				    !tcph->syn && !tcph->fin && !tcph->rst &&
-+				    !tcph->psh && !tcph->urg) {
-+					hw_hint13 |= NF_SQM_HW_HINT_SMALL_CTRL;
-+					if (!hw_valid || hw_code == 1U) {
-+						hw_valid = true;
-+						hw_code = 1U;
-+						atomic_inc(&sqm->hw_dpi_code_hits[1]);
-+					}
-+				} else {
-+					hw_hint13 &= ~NF_SQM_HW_HINT_SMALL_CTRL;
-+					if (hw_code == 1U) {
-+						hw_valid = false;
-+						hw_code = 0;
-+					}
-+				}
-+			} else {
-+				hw_hint13 &= ~NF_SQM_HW_HINT_SMALL_CTRL;
-+				if (hw_code == 1U) {
-+					hw_valid = false;
-+					hw_code = 0;
-+				}
-+			}
 +		} else if (l4proto == IPPROTO_UDP &&
 +			   skb->len - thoff >= sizeof(struct udphdr)) {
 +			payload_off = thoff + sizeof(struct udphdr);
@@ -4449,7 +4706,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +					  skb_headlen(skb) - payload_off : 0U;
 +
 +		avail = skb->len - payload_off;
-+		if (l4proto == IPPROTO_TCP && pkts <= 6) {
++		if (l4proto == IPPROTO_TCP && pkts <= 4U) {
 +			if (head_avail >= min_t(unsigned int, avail, NF_SQM_LINEAR_TLS_MAX) ||
 +			    head_avail > NF_SQM_TLS_BYTES) {
 +				inspect_len = min_t(unsigned int, head_avail,
@@ -4472,45 +4729,48 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		}
 +	}
 +
-+	if (l4proto == IPPROTO_TCP && p && pkts <= 6) {
++	if (l4proto == IPPROTO_TCP && p && pkts <= 4U) {
 +		if (inspect_len >= 6 && p[0] == 0x16 && p[1] == 0x03 &&
 +		    p[2] <= 0x04 && p[5] == 0x01) {
-+			is_tls_or_http = true;
 +			host_len = nf_sqm_parse_tls_sni(p, inspect_len,
 +							host_buf, sizeof(host_buf),
 +							&tls_truncated);
 +		} else if (inspect_len >= 14 && p[0] != 0x16) {
-+			is_tls_or_http = nf_sqm_parse_http_req(
++			(void)nf_sqm_parse_http_req(
 +				p, inspect_len, uri_buf, sizeof(uri_buf), &uri_len,
 +				host_buf, sizeof(host_buf), &host_len);
 +		}
 +	}
 +
 +	/*
-+	 * Priority 1: Custom OAF Domain & Signature Rules ALWAYS override
-+	 * built-in rules, D-11 hardware hints, and learned port heuristics!
++	 * Pure OAF Rule Matching (custom pass 1 -> external DB pass 0):
++	 *   - Zero built-in port, packet-size, DSCP, fanout, or BT/STUN rules.
++	 *   - Matched flows receive NF_SQM_F_PINNED | NF_SQM_F_FAST | q.
++	 *   - Unmatched flows release immediately on first payload packet
++	 *     (Negative-Match Fast-Release, max 4 pkts) with NF_SQM_F_FINAL
++	 *     only so fnoffload hashes them across default_qmask.
 +	 */
-+	if (READ_ONCE(sqm->custom_domains_count) > 0 && host_len > 0) {
-+		struct nf_sqm_domain_entry *cde;
++	spin_lock_bh(&sqm->lock);
++	if (host_len > 0 && sqm->domains_count > 0) {
++		struct nf_sqm_domain_entry *de =
++			nf_sqm_domain_match_locked(sqm, host_buf, host_len);
 +
-+		spin_lock_bh(&sqm->lock);
-+		cde = nf_sqm_domain_match_pass_locked(sqm, host_buf, host_len, 1);
-+		if (cde) {
-+			u8 dq = cde->queue & 7U;
++		if (de) {
++			u8 dq = de->queue & 7U;
 +			u8 df = NF_SQM_F_FAST | NF_SQM_F_PINNED;
-+			u16 dm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_SNI);
++			u16 dm = NF_SQM_TAG_BITS(NF_SQM_TAG_SNI);
 +
-+			cat_id = cde->cat_id ?: nf_sqm_default_cat_for_queue(
-+				dq, nf_sqm_sig_flags_to_mark(cde->flags));
-+			app_id = cde->app_id;
-+			if (cde->flags & NF_SQM_SIG_F_BT)
++			cat_id = de->cat_id ?: nf_sqm_default_cat_for_queue(
++				dq, nf_sqm_sig_flags_to_mark(de->flags));
++			app_id = de->app_id;
++			if (de->flags & NF_SQM_SIG_F_BT)
 +				df |= NF_SQM_F_BT;
-+			if ((cde->flags & NF_SQM_SIG_F_BULK) || dq == 6)
++			if ((de->flags & NF_SQM_SIG_F_BULK) || dq == 6U)
 +				dm |= NF_SQM_FIN_BULK;
-+			nf_sqm_apply_mac_pol_mark(mac_pol, &dq, &df, &dm);
++			nf_sqm_apply_mac_pol_mark(mac_pol, mac_pol_q, &dq, &df, &dm);
 +			nf_sqm_ep_cache_put_locked(sqm, family, &lan_ip, &peer_ip,
 +						   peer_port, cat_id, app_id,
-+						   dq, df, dm, 1, now);
++						   dq, df, dm, de->custom, now);
 +			if (mac_slot)
 +				nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
 +						       dq, cat_id, app_id, 1ULL,
@@ -4518,34 +4778,31 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			spin_unlock_bh(&sqm->lock);
 +			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
 +			atomic64_inc(&sqm->dpi_sni);
-+			WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(dq, df, dm));
++			WRITE_ONCE(ct->mark,
++				   nf_sqm_encode_final_mark(dq, df, dm | ect_flag));
 +			return true;
 +		}
-+		spin_unlock_bh(&sqm->lock);
 +	}
 +
-+	if (READ_ONCE(sqm->custom_sigs_count) > 0) {
-+		struct nf_sqm_sig_entry *csig = NULL;
++	if (sqm->custom_sigs_count > 0 && (p || pkts == 1U)) {
++		struct nf_sqm_sig_entry *csig = nf_sqm_sig_match_pass_locked(
++			sqm, l4proto, lan_port, peer_port, p, inspect_len,
++			host_len ? host_buf : NULL, host_len,
++			uri_len ? uri_buf : NULL, uri_len, 1);
 +
-+		spin_lock_bh(&sqm->lock);
-+		if (p || pkts == 1)
-+			csig = nf_sqm_sig_match_pass_locked(
-+				sqm, l4proto, lan_port, peer_port, p, inspect_len,
-+				host_len ? host_buf : NULL, host_len,
-+				uri_len ? uri_buf : NULL, uri_len, 1);
 +		if (csig) {
 +			u8 sq = csig->queue & 7U;
 +			u8 sf = NF_SQM_F_FAST | NF_SQM_F_PINNED;
-+			u16 sm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_SIG);
++			u16 sm = NF_SQM_TAG_BITS(NF_SQM_TAG_SIG);
 +
 +			cat_id = csig->cat_id ?: nf_sqm_default_cat_for_queue(
 +				sq, nf_sqm_sig_flags_to_mark(csig->flags));
 +			app_id = csig->app_id;
 +			if (csig->flags & NF_SQM_SIG_F_BT)
 +				sf |= NF_SQM_F_BT;
-+			if ((csig->flags & NF_SQM_SIG_F_BULK) || sq == 6)
++			if ((csig->flags & NF_SQM_SIG_F_BULK) || sq == 6U)
 +				sm |= NF_SQM_FIN_BULK;
-+			nf_sqm_apply_mac_pol_mark(mac_pol, &sq, &sf, &sm);
++			nf_sqm_apply_mac_pol_mark(mac_pol, mac_pol_q, &sq, &sf, &sm);
 +			nf_sqm_ep_cache_put_locked(sqm, family, &lan_ip, &peer_ip,
 +						   peer_port, cat_id, app_id,
 +						   sq, sf, sm, 1, now);
@@ -4556,114 +4813,37 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			spin_unlock_bh(&sqm->lock);
 +			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
 +			atomic64_inc(&sqm->dpi_sig);
-+			WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(sq, sf, sm));
++			WRITE_ONCE(ct->mark,
++				   nf_sqm_encode_final_mark(sq, sf, sm | ect_flag));
 +			return true;
 +		}
-+		if (!p && pkts <= 4)
-+			pending_custom_l7 = nf_sqm_has_pending_custom_l7_locked(
-+				sqm, l4proto, lan_port, peer_port);
-+		spin_unlock_bh(&sqm->lock);
-+	}
-+	if (!pending_custom_l7 && READ_ONCE(sqm->custom_domains_count) > 0 &&
-+	    l4proto == IPPROTO_TCP && !p && pkts <= 4 && !host_len)
-+		pending_custom_l7 = true;
-+
-+	/* Layer 1 & 2: Whitelist, learned BT port, and first-packet fan-out. */
-+	spin_lock_bh(&sqm->lock);
-+	is_whitelisted = nf_sqm_is_whitelisted_locked(sqm, family, &lan_ip);
-+	if (is_whitelisted && !is_tls_or_http && !pending_custom_l7 && pkts >= 2) {
-+		u8 wfl = NF_SQM_F_EXEMPT | NF_SQM_F_FAST;
-+		u16 wmeta = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
-+
-+		if (READ_ONCE(sqm->trust_dscp) >= 1) {
-+			u8 dscp = dsfield >> 2;
-+
-+			if (dscp == 46 || dscp == 44 || dscp == 48 || dscp == 56)
-+				q = 0;
-+			else if (dscp == 40 || dscp == 32 || dscp == 34 ||
-+				 dscp == 36 || dscp == 38)
-+				q = 1;
-+		}
-+		nf_sqm_apply_mac_pol_mark(mac_pol, &q, &wfl, &wmeta);
-+		if (mac_slot)
-+			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       q, cat_id, app_id, 1ULL,
-+					       skb->len, true, now);
-+		spin_unlock_bh(&sqm->lock);
-+		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		atomic64_inc(&sqm->whitelist_hits);
-+		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(q, wfl, wmeta));
-+		return true;
 +	}
 +
-+	if (!pending_custom_l7 && !is_whitelisted &&
-+	    mac_pol != NF_SQM_MAC_POL_VIP &&
-+	    nf_sqm_port_lookup_locked(sqm, family, &lan_ip, lan_port, now)) {
-+		u8 lq = 7, lfl = NF_SQM_F_BT | NF_SQM_F_FAST;
-+		u16 lmeta = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
++	if (!p && pkts < 4U)
++		pending_custom_l7 = nf_sqm_has_pending_l7_locked(
++			sqm, l4proto, lan_port, peer_port, true);
 +
-+		nf_sqm_client_mark_bt_locked(sqm, family, &lan_ip,
-+					     NF_SQM_SRC_BT_DHT, now);
-+		cat_id = NF_SQM_CAT_P2P;
-+		if (!app_id)
-+			app_id = NF_SQM_APP_BT_DHT_UTP;
-+		nf_sqm_apply_mac_pol_mark(mac_pol, &lq, &lfl, &lmeta);
-+		if (mac_slot)
-+			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       lq, cat_id, app_id, 1ULL,
-+					       skb->len, true, now);
-+		spin_unlock_bh(&sqm->lock);
-+		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(lq, lfl, lmeta));
-+		return true;
-+	}
-+
-+	if (pkts == 1 && lan_init)
-+		p2p_client = nf_sqm_client_record_fanout_locked(
-+			sqm, family, &lan_ip, &peer_ip,
-+			lan_port, peer_port, now);
-+	else {
-+		struct nf_sqm_client_entry *ce =
-+			nf_sqm_client_get_locked(sqm, family, &lan_ip,
-+						 false, now);
-+		p2p_client = ce && time_before(now, ce->p2p_until);
-+	}
-+	spin_unlock_bh(&sqm->lock);
-+
-+	/* Built-in OAF signatures (before D-11 port hints so L7 predicates refine ports) */
 +	if (!pending_custom_l7 &&
-+	    READ_ONCE(sqm->sigs_count) > READ_ONCE(sqm->custom_sigs_count) &&
-+	    (p || pkts == 1)) {
-+		struct nf_sqm_sig_entry *sig;
-+
-+		spin_lock_bh(&sqm->lock);
-+		sig = nf_sqm_sig_match_pass_locked(
++	    sqm->sigs_count > sqm->custom_sigs_count &&
++	    (p || pkts == 1U)) {
++		struct nf_sqm_sig_entry *sig = nf_sqm_sig_match_pass_locked(
 +			sqm, l4proto, lan_port, peer_port, p, inspect_len,
 +			host_len ? host_buf : NULL, host_len,
 +			uri_len ? uri_buf : NULL, uri_len, 0);
++
 +		if (sig) {
 +			u8 sq = sig->queue & 7U;
-+			u8 sf = NF_SQM_F_FAST;
-+			u16 sm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_SIG);
++			u8 sf = NF_SQM_F_FAST | NF_SQM_F_PINNED;
++			u16 sm = NF_SQM_TAG_BITS(NF_SQM_TAG_SIG);
 +
 +			cat_id = sig->cat_id ?: nf_sqm_default_cat_for_queue(
 +				sq, nf_sqm_sig_flags_to_mark(sig->flags));
-+			app_id = sig->app_id ?: app_id;
-+			if ((sig->flags & NF_SQM_SIG_F_BT) && !is_whitelisted &&
-+			    mac_pol != NF_SQM_MAC_POL_VIP) {
++			app_id = sig->app_id;
++			if (sig->flags & NF_SQM_SIG_F_BT)
 +				sf |= NF_SQM_F_BT;
-+				nf_sqm_client_mark_bt_locked(
-+					sqm, family, &lan_ip,
-+					NF_SQM_SRC_SNI_SIG, now);
-+			}
-+			if ((sig->flags & NF_SQM_SIG_F_BULK) || sq == 6)
++			if ((sig->flags & NF_SQM_SIG_F_BULK) || sq == 6U)
 +				sm |= NF_SQM_FIN_BULK;
-+			if ((sig->flags & NF_SQM_SIG_F_GAME) &&
-+			    l4proto == IPPROTO_UDP && sq == 1)
-+				sm |= NF_SQM_FIN_UDP_PROBE;
-+			if (is_whitelisted)
-+				sf |= NF_SQM_F_EXEMPT;
-+			nf_sqm_apply_mac_pol_mark(mac_pol, &sq, &sf, &sm);
++			nf_sqm_apply_mac_pol_mark(mac_pol, mac_pol_q, &sq, &sf, &sm);
 +			nf_sqm_ep_cache_put_locked(sqm, family, &lan_ip, &peer_ip,
 +						   peer_port, cat_id, app_id,
 +						   sq, sf, sm, 0, now);
@@ -4674,645 +4854,91 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			spin_unlock_bh(&sqm->lock);
 +			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
 +			atomic64_inc(&sqm->dpi_sig);
-+			WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(sq, sf, sm));
++			WRITE_ONCE(ct->mark,
++				   nf_sqm_encode_final_mark(sq, sf, sm | ect_flag));
 +			return true;
 +		}
-+		spin_unlock_bh(&sqm->lock);
 +	}
 +
-+	/*
-+	 * D-11 @ PC 10808..11799 Hardware L3/L4/L7 DPI Fast-Track!
-+	 * Defers Web/TLS/QUIC (defer_l7 == 1) and pending custom L7 rules so
-+	 * SNI / Host / custom signatures always inspect ClientHello!
-+	 */
-+	if (hw_valid && hw_code > 1U && hw_code < NF_SQM_HW_DPI_MAX_CODE &&
-+	    nf_sqm_hw_dpi_map[hw_code].app_id != 0 &&
-+	    !nf_sqm_hw_dpi_map[hw_code].defer_l7 && !pending_custom_l7) {
-+		u8 hq = (hw_hint13 >> 9) & 7U;
-+		u8 hf = NF_SQM_F_FAST;
-+		u16 hm = ect_flag | NF_SQM_TAG_BITS(
-+			(hw_hint13 & NF_SQM_HW_HINT_P2P_SWARM) ?
-+			NF_SQM_TAG_BT_DPI :
-+			(hq == 1 && l4proto == IPPROTO_UDP) ?
-+			NF_SQM_TAG_GAME_UDP : NF_SQM_TAG_SIG);
++	if (!p && pkts < 4U)
++		pending_any_l7 = pending_custom_l7 ||
++				 nf_sqm_has_pending_l7_locked(
++					 sqm, l4proto, lan_port, peer_port, false);
 +
-+		cat_id = nf_sqm_hw_dpi_map[hw_code].cat_id;
-+		app_id = nf_sqm_hw_dpi_map[hw_code].app_id;
-+		atomic_inc(&sqm->hw_dpi_code_hits[hw_code]);
++	if (!host_len && (p || !pending_any_l7)) {
++		const struct nf_sqm_ep_cache_entry *ep =
++			nf_sqm_ep_cache_get_locked(sqm, family, &lan_ip,
++						   &peer_ip, peer_port, now);
 +
-+		spin_lock_bh(&sqm->lock);
-+		if ((hw_hint13 & NF_SQM_HW_HINT_P2P_SWARM) &&
-+		    !is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP) {
-+			hf |= NF_SQM_F_BT;
-+			hq = 7U;
-+			if (hw_hint13 & NF_SQM_HW_HINT_L7_CONF) {
-+				nf_sqm_port_learn_locked(
-+					sqm, family, &lan_ip, lan_port, lan_init,
-+					NF_SQM_SRC_BT_DHT, now);
-+				nf_sqm_client_mark_bt_locked(
-+					sqm, family, &lan_ip,
-+					NF_SQM_SRC_BT_DHT, now);
-+			}
++		if (ep) {
++			u8 eq = ep->queue & 7U;
++			u8 ef = NF_SQM_F_FAST | NF_SQM_F_PINNED |
++				(ep->flags & NF_SQM_F_BT);
++			u16 em = ep->meta;
++
++			cat_id = ep->cat_id;
++			app_id = ep->app_id;
++			nf_sqm_apply_mac_pol_mark(mac_pol, mac_pol_q, &eq, &ef, &em);
++			if (mac_slot)
++				nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
++						       eq, cat_id, app_id, 1ULL,
++						       skb->len, true, now);
++			spin_unlock_bh(&sqm->lock);
++			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
++			WRITE_ONCE(ct->mark,
++				   nf_sqm_encode_final_mark(eq, ef, em | ect_flag));
++			return true;
 +		}
-+		if (hq == 1U && l4proto == IPPROTO_UDP && !is_whitelisted)
-+			hm |= NF_SQM_FIN_UDP_PROBE;
-+		if (hq == 6U)
-+			hm |= NF_SQM_FIN_BULK;
-+		if (is_whitelisted)
-+			hf |= NF_SQM_F_EXEMPT;
-+		nf_sqm_apply_mac_pol_mark(mac_pol, &hq, &hf, &hm);
++	}
++
++	/* Hold in slowpath ONLY while waiting for first L7 payload (max 4 pkts). */
++	if (pkts < 4U &&
++	    ((!p && pending_any_l7) ||
++	     (l4proto == IPPROTO_TCP && p && !host_len && tls_truncated &&
++	      sqm->domains_count > 0U))) {
++		u8 obs_q = 4U, obs_f = 0U;
++		u16 obs_m = 0U;
++
++		nf_sqm_apply_mac_pol_mark(mac_pol, mac_pol_q, &obs_q, &obs_f, &obs_m);
 +		if (mac_slot)
 +			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       hq, cat_id, app_id, 1ULL,
-+					       skb->len, true, now);
++					       obs_q, cat_id, app_id, 1ULL,
++					       skb->len, false, now);
 +		spin_unlock_bh(&sqm->lock);
-+
 +		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(hq, hf, hm));
-+		return true;
-+	}
-+
-+	/* Software Control-port fallback when D-11 is disarmed */
-+	if (!pending_custom_l7 &&
-+	    (nf_sqm_is_control_port(peer_port) || nf_sqm_is_control_port(lan_port))) {
-+		u8 cq = 0, cf = NF_SQM_F_FAST | (is_whitelisted ? NF_SQM_F_EXEMPT : 0);
-+		u16 cm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_CONTROL);
-+
-+		cat_id = NF_SQM_CAT_SYS;
-+		app_id = (peer_port == 53 || lan_port == 53) ? NF_SQM_APP_DNS :
-+			 (peer_port == 853 || lan_port == 853) ? NF_SQM_APP_DOT_DOH :
-+			 NF_SQM_APP_NTP_DHCP;
-+		nf_sqm_apply_mac_pol_mark(mac_pol, &cq, &cf, &cm);
-+		if (mac_slot) {
-+			spin_lock_bh(&sqm->lock);
-+			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       cq, cat_id, app_id, 1ULL,
-+					       skb->len, true, now);
-+			spin_unlock_bh(&sqm->lock);
-+		}
-+		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(cq, cf, cm));
-+		return true;
-+	}
-+
-+	if (!pending_custom_l7 && (peer_port == 22 || lan_port == 22)) {
-+		u8 cq = 1, cf = NF_SQM_F_FAST | (is_whitelisted ? NF_SQM_F_EXEMPT : 0);
-+		u16 cm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_CONTROL);
-+
-+		cat_id = NF_SQM_CAT_WORK;
-+		app_id = NF_SQM_APP_SSH_RDP;
-+		nf_sqm_apply_mac_pol_mark(mac_pol, &cq, &cf, &cm);
-+		if (mac_slot) {
-+			spin_lock_bh(&sqm->lock);
-+			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       cq, cat_id, app_id, 1ULL,
-+					       skb->len, true, now);
-+			spin_unlock_bh(&sqm->lock);
-+		}
-+		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(cq, cf, cm));
-+		return true;
-+	}
-+
-+	/* Optional DSCP fast-track on non-Web ports */
-+	if (READ_ONCE(sqm->trust_dscp) == 1 && pkts <= 2 &&
-+	    !nf_sqm_is_web_port(peer_port) && !nf_sqm_is_web_port(lan_port) &&
-+	    !pending_custom_l7) {
-+		u8 dscp = dsfield >> 2;
-+
-+		if (dscp == 46 || dscp == 44 || dscp == 48 || dscp == 56) {
-+			u8 dq = 0, df = NF_SQM_F_FAST;
-+			u16 dm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
-+
-+			nf_sqm_apply_mac_pol_mark(mac_pol, &dq, &df, &dm);
-+			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, NF_SQM_CAT_REALTIME,
-+					   NF_SQM_APP_WEBRTC_STUN);
-+			WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(dq, df, dm));
-+			return true;
-+		}
-+		if (dscp == 40 || dscp == 32 || dscp == 34 ||
-+		    dscp == 36 || dscp == 38) {
-+			u8 dq = 1, df = NF_SQM_F_FAST;
-+			u16 dm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP);
-+
-+			nf_sqm_apply_mac_pol_mark(mac_pol, &dq, &df, &dm);
-+			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, NF_SQM_CAT_GAME,
-+					   NF_SQM_APP_GAME_UDP_GEN);
-+			WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(dq, df, dm));
-+			return true;
-+		}
-+		if ((dscp == 8 || dscp == 1) && !is_whitelisted &&
-+		    mac_pol != NF_SQM_MAC_POL_VIP) {
-+			nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, NF_SQM_CAT_P2P,
-+					   NF_SQM_APP_BT_TCP);
-+			WRITE_ONCE(ct->mark,
-+				   nf_sqm_encode_final_mark(
-+					   7, NF_SQM_F_BT | NF_SQM_F_FAST,
-+					   ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_DSCP)));
-+			return true;
-+		}
-+	}
-+
-+	/* Layer 3: Software L7 Deep Packet Inspection (TLS SNI, HTTP, BT, QUIC) */
-+	if (p && inspect_len > 0) {
-+		if (l4proto == IPPROTO_TCP) {
-+			if (inspect_len >= 20 && p[0] == 19 &&
-+			    !memcmp(p + 1, "BitTorrent protocol", 19)) {
-+				u8 bq = 7, bf = NF_SQM_F_BT | NF_SQM_F_FAST;
-+				u16 bm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_BT_DPI);
-+
-+				atomic64_inc(&sqm->dpi_bt_handshake);
-+				cat_id = NF_SQM_CAT_P2P;
-+				app_id = NF_SQM_APP_BT_TCP;
-+				spin_lock_bh(&sqm->lock);
-+				if (!is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP) {
-+					nf_sqm_port_learn_locked(
-+						sqm, family, &lan_ip, lan_port, lan_init,
-+						NF_SQM_SRC_BT_HANDSHAKE, now);
-+					nf_sqm_client_mark_bt_locked(
-+						sqm, family, &lan_ip,
-+						NF_SQM_SRC_BT_HANDSHAKE, now);
-+				}
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &bq, &bf, &bm);
-+				if (mac_slot)
-+					nf_sqm_mac_acct_locked(sqm, mac_slot,
-+							       !pkt_from_lan, bq,
-+							       cat_id, app_id,
-+							       1ULL, skb->len,
-+							       true, now);
-+				spin_unlock_bh(&sqm->lock);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(bq, bf, bm));
-+				return true;
-+			}
-+			if (inspect_len >= 16 &&
-+			    (!memcmp(p, "GET /announce?", 14) ||
-+			     !memcmp(p, "GET /scrape?", 12) ||
-+			     ((!memcmp(p, "GET /", 5)) &&
-+			      nf_sqm_mem_contains(p, inspect_len,
-+						  "info_hash=", 10)))) {
-+				u8 bq = 7, bf = NF_SQM_F_BT | NF_SQM_F_FAST;
-+				u16 bm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_BT_DPI);
-+
-+				atomic64_inc(&sqm->dpi_bt_tracker);
-+				cat_id = NF_SQM_CAT_P2P;
-+				app_id = NF_SQM_APP_BT_TRACKER;
-+				spin_lock_bh(&sqm->lock);
-+				if (!is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP)
-+					nf_sqm_client_mark_bt_locked(
-+						sqm, family, &lan_ip,
-+						NF_SQM_SRC_BT_TRACKER, now);
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &bq, &bf, &bm);
-+				if (mac_slot)
-+					nf_sqm_mac_acct_locked(sqm, mac_slot,
-+							       !pkt_from_lan, bq,
-+							       cat_id, app_id,
-+							       1ULL, skb->len,
-+							       true, now);
-+				spin_unlock_bh(&sqm->lock);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(bq, bf, bm));
-+				return true;
-+			}
-+			if (inspect_len >= 4 && !memcmp(p, "SSH-", 4)) {
-+				u8 sq = 1, sf = NF_SQM_F_FAST;
-+				u16 sm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_CONTROL);
-+
-+				cat_id = NF_SQM_CAT_WORK;
-+				app_id = NF_SQM_APP_SSH_RDP;
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &sq, &sf, &sm);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(sq, sf, sm));
-+				return true;
-+			}
-+
-+			if (is_tls_or_http) {
-+				if (host_len > 0 && READ_ONCE(sqm->domains_count) > 0) {
-+					struct nf_sqm_domain_entry *de;
-+
-+					spin_lock_bh(&sqm->lock);
-+					de = nf_sqm_domain_match_pass_locked(
-+						sqm, host_buf, host_len, 0);
-+					if (de) {
-+						u8 dq = de->queue & 7U;
-+						u8 df = NF_SQM_F_FAST |
-+							(de->custom ? NF_SQM_F_PINNED : 0) |
-+							(is_whitelisted ? NF_SQM_F_EXEMPT : 0);
-+						u16 dm = ect_flag |
-+							 NF_SQM_TAG_BITS(NF_SQM_TAG_SNI);
-+
-+						cat_id = de->cat_id ?:
-+							 nf_sqm_default_cat_for_queue(
-+								 dq, nf_sqm_sig_flags_to_mark(de->flags));
-+						app_id = de->app_id ?: NF_SQM_APP_HTTPS_WEB;
-+						if ((de->flags & NF_SQM_SIG_F_BT) &&
-+						    !is_whitelisted &&
-+						    mac_pol != NF_SQM_MAC_POL_VIP) {
-+							df |= NF_SQM_F_BT;
-+							nf_sqm_client_mark_bt_locked(
-+								sqm, family, &lan_ip,
-+								NF_SQM_SRC_SNI_SIG, now);
-+						}
-+						if ((de->flags & NF_SQM_SIG_F_BULK) || dq == 6)
-+							dm |= NF_SQM_FIN_BULK;
-+						nf_sqm_apply_mac_pol_mark(mac_pol, &dq, &df, &dm);
-+						nf_sqm_ep_cache_put_locked(
-+							sqm, family, &lan_ip, &peer_ip,
-+							peer_port, cat_id, app_id, dq, df,
-+							dm, de->custom, now);
-+						if (mac_slot)
-+							nf_sqm_mac_acct_locked(
-+								sqm, mac_slot,
-+								!pkt_from_lan, dq,
-+								cat_id, app_id,
-+								1ULL, skb->len,
-+								true, now);
-+						spin_unlock_bh(&sqm->lock);
-+						nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen,
-+								   cat_id, app_id);
-+						atomic64_inc(&sqm->dpi_sni);
-+						WRITE_ONCE(ct->mark,
-+							   nf_sqm_encode_final_mark(dq, df, dm));
-+						return true;
-+					}
-+					spin_unlock_bh(&sqm->lock);
-+				}
-+
-+				if ((nf_sqm_is_web_port(peer_port) ||
-+				     nf_sqm_is_web_port(lan_port)) &&
-+				    !(!host_len && tls_truncated &&
-+				      pkts < READ_ONCE(sqm->obs_pkts))) {
-+					u8 wq = nf_sqm_web_queue_ct(ct);
-+					u8 wf = NF_SQM_F_FAST |
-+						(is_whitelisted ? NF_SQM_F_EXEMPT : 0);
-+					u16 wm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
-+
-+					if (READ_ONCE(sqm->ack_demote_ratio) > 0)
-+						wm |= NF_SQM_FIN_WEB_PROBE;
-+					spin_lock_bh(&sqm->lock);
-+					{
-+						const struct nf_sqm_ep_cache_entry *ep =
-+							nf_sqm_ep_cache_get_locked(
-+								sqm, family, &lan_ip,
-+								&peer_ip, peer_port, now);
-+						if (ep) {
-+							cat_id = ep->cat_id;
-+							app_id = ep->app_id;
-+							wq = ep->queue;
-+							wm |= (ep->meta & NF_SQM_FIN_BULK);
-+							if (!is_whitelisted &&
-+							    mac_pol != NF_SQM_MAC_POL_VIP)
-+								wf |= (ep->flags & NF_SQM_F_BT);
-+							if (ep->custom)
-+								wf |= NF_SQM_F_PINNED;
-+						} else {
-+							cat_id = NF_SQM_CAT_WEB;
-+							app_id = (p[0] == 0x16) ?
-+								 NF_SQM_APP_HTTPS_WEB :
-+								 NF_SQM_APP_HTTP_WEB;
-+						}
-+						nf_sqm_apply_mac_pol_mark(mac_pol, &wq, &wf, &wm);
-+						if (mac_slot)
-+							nf_sqm_mac_acct_locked(
-+								sqm, mac_slot,
-+								!pkt_from_lan, wq,
-+								cat_id, app_id,
-+								1ULL, skb->len,
-+								true, now);
-+					}
-+					spin_unlock_bh(&sqm->lock);
-+					nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+					atomic64_inc(&sqm->dpi_web);
-+					WRITE_ONCE(ct->mark,
-+						   nf_sqm_encode_final_mark(wq, wf, wm));
-+					return true;
-+				}
-+			}
-+			if ((nf_sqm_is_web_port(peer_port) ||
-+			     nf_sqm_is_web_port(lan_port)) &&
-+			    inspect_len >= 5 && !memcmp(p, "HTTP/", 5)) {
-+				u8 wq = nf_sqm_web_queue_ct(ct);
-+				u8 wf = NF_SQM_F_FAST |
-+					(is_whitelisted ? NF_SQM_F_EXEMPT : 0);
-+				u16 wm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
-+
-+				if (READ_ONCE(sqm->ack_demote_ratio) > 0)
-+					wm |= NF_SQM_FIN_WEB_PROBE;
-+				cat_id = NF_SQM_CAT_WEB;
-+				app_id = NF_SQM_APP_HTTP_WEB;
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &wq, &wf, &wm);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				atomic64_inc(&sqm->dpi_web);
-+				WRITE_ONCE(ct->mark,
-+					   nf_sqm_encode_final_mark(wq, wf, wm));
-+				return true;
-+			}
-+		} else if (l4proto == IPPROTO_UDP) {
-+			if (inspect_len >= 12 && p[0] == 'd' && p[1] == '1' &&
-+			    p[2] == ':' &&
-+			    (p[3] == 'a' || p[3] == 'q' || p[3] == 'r' || p[3] == 'e') &&
-+			    (nf_sqm_mem_contains(p, inspect_len, "id20:", 5) ||
-+			     nf_sqm_mem_contains(p, inspect_len, "find_node", 9) ||
-+			     nf_sqm_mem_contains(p, inspect_len, "get_peers", 9) ||
-+			     nf_sqm_mem_contains(p, inspect_len, "announce_peer", 13) ||
-+			     nf_sqm_mem_contains(p, inspect_len, "1:y1:", 5))) {
-+				u8 bq = 7, bf = NF_SQM_F_BT | NF_SQM_F_FAST;
-+				u16 bm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_BT_DPI);
-+
-+				atomic64_inc(&sqm->dpi_bt_dht);
-+				cat_id = NF_SQM_CAT_P2P;
-+				app_id = NF_SQM_APP_BT_DHT_UTP;
-+				spin_lock_bh(&sqm->lock);
-+				if (!is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP) {
-+					nf_sqm_port_learn_locked(
-+						sqm, family, &lan_ip, lan_port, lan_init,
-+						NF_SQM_SRC_BT_DHT, now);
-+					nf_sqm_client_mark_bt_locked(
-+						sqm, family, &lan_ip,
-+						NF_SQM_SRC_BT_DHT, now);
-+				}
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &bq, &bf, &bm);
-+				if (mac_slot)
-+					nf_sqm_mac_acct_locked(sqm, mac_slot,
-+							       !pkt_from_lan, bq,
-+							       cat_id, app_id,
-+							       1ULL, skb->len,
-+							       true, now);
-+				spin_unlock_bh(&sqm->lock);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(bq, bf, bm));
-+				return true;
-+			}
-+			if (inspect_len >= 16 &&
-+			    get_unaligned_be64(p) == 0x0000041727101980ULL) {
-+				u8 bq = 7, bf = NF_SQM_F_BT | NF_SQM_F_FAST;
-+				u16 bm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_BT_DPI);
-+
-+				atomic64_inc(&sqm->dpi_bt_tracker);
-+				cat_id = NF_SQM_CAT_P2P;
-+				app_id = NF_SQM_APP_BT_TRACKER;
-+				spin_lock_bh(&sqm->lock);
-+				if (!is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP)
-+					nf_sqm_client_mark_bt_locked(
-+						sqm, family, &lan_ip,
-+						NF_SQM_SRC_BT_TRACKER, now);
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &bq, &bf, &bm);
-+				if (mac_slot)
-+					nf_sqm_mac_acct_locked(sqm, mac_slot,
-+							       !pkt_from_lan, bq,
-+							       cat_id, app_id,
-+							       1ULL, skb->len,
-+							       true, now);
-+				spin_unlock_bh(&sqm->lock);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(bq, bf, bm));
-+				return true;
-+			}
-+			if (inspect_len >= 20 && (p[0] & 0xc0) == 0 &&
-+			    get_unaligned_be32(p + 4) == 0x2112a442U) {
-+				u8 sq = 1, sf = NF_SQM_F_FAST;
-+				u16 sm = ect_flag | NF_SQM_FIN_UDP_PROBE |
-+					 NF_SQM_TAG_BITS(NF_SQM_TAG_GAME_UDP);
-+
-+				atomic64_inc(&sqm->dpi_stun);
-+				cat_id = NF_SQM_CAT_REALTIME;
-+				app_id = NF_SQM_APP_WEBRTC_STUN;
-+				nf_sqm_apply_mac_pol_mark(mac_pol, &sq, &sf, &sm);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(sq, sf, sm));
-+				return true;
-+			}
-+			if ((nf_sqm_is_web_port(peer_port) ||
-+			     nf_sqm_is_web_port(lan_port)) &&
-+			    inspect_len >= 20 && (p[0] & 0x80)) {
-+				u8 wq = nf_sqm_web_queue_ct(ct);
-+				u8 wf = NF_SQM_F_FAST |
-+					(is_whitelisted ? NF_SQM_F_EXEMPT : 0);
-+				u16 wm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
-+
-+				spin_lock_bh(&sqm->lock);
-+				{
-+					const struct nf_sqm_ep_cache_entry *ep =
-+						nf_sqm_ep_cache_get_locked(
-+							sqm, family, &lan_ip,
-+							&peer_ip, peer_port, now);
-+					if (ep) {
-+						cat_id = ep->cat_id;
-+						app_id = ep->app_id;
-+						wq = ep->queue;
-+						wm |= (ep->meta & NF_SQM_FIN_BULK);
-+						if (!is_whitelisted &&
-+						    mac_pol != NF_SQM_MAC_POL_VIP)
-+							wf |= (ep->flags & NF_SQM_F_BT);
-+						if (ep->custom)
-+							wf |= NF_SQM_F_PINNED;
-+					} else {
-+						cat_id = NF_SQM_CAT_WEB;
-+						app_id = NF_SQM_APP_QUIC_WEB;
-+					}
-+					nf_sqm_apply_mac_pol_mark(mac_pol, &wq, &wf, &wm);
-+					if (mac_slot)
-+						nf_sqm_mac_acct_locked(
-+							sqm, mac_slot,
-+							!pkt_from_lan, wq,
-+							cat_id, app_id,
-+							1ULL, skb->len,
-+							true, now);
-+				}
-+				spin_unlock_bh(&sqm->lock);
-+				nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+				atomic64_inc(&sqm->dpi_web);
-+				WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(wq, wf, wm));
-+				return true;
-+			}
-+			if (lan_port >= 1024 && peer_port >= 1024 &&
-+			    !nf_sqm_is_web_port(peer_port) && avail >= 20 &&
-+			    (p[0] & 0x0f) == 1 && (p[0] >> 4) <= 4 && p[1] <= 2) {
-+				if ((meta_bits & NF_SQM_M_UTP_HINT) &&
-+				    (p[0] >> 4) <= 2) {
-+					u8 bq = 7, bf = NF_SQM_F_BT | NF_SQM_F_FAST;
-+					u16 bm = ect_flag | NF_SQM_TAG_BITS(NF_SQM_TAG_BT_DPI);
-+
-+					atomic64_inc(&sqm->dpi_utp);
-+					cat_id = NF_SQM_CAT_P2P;
-+					app_id = NF_SQM_APP_BT_DHT_UTP;
-+					spin_lock_bh(&sqm->lock);
-+					if (!is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP) {
-+						nf_sqm_port_learn_locked(
-+							sqm, family, &lan_ip, lan_port, lan_init,
-+							NF_SQM_SRC_UTP, now);
-+						nf_sqm_client_mark_bt_locked(
-+							sqm, family, &lan_ip,
-+							NF_SQM_SRC_UTP, now);
-+					}
-+					nf_sqm_apply_mac_pol_mark(mac_pol, &bq, &bf, &bm);
-+					if (mac_slot)
-+						nf_sqm_mac_acct_locked(
-+							sqm, mac_slot,
-+							!pkt_from_lan, bq,
-+							cat_id, app_id,
-+							1ULL, skb->len,
-+							true, now);
-+					spin_unlock_bh(&sqm->lock);
-+					nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+					WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(bq, bf, bm));
-+					return true;
-+				}
-+				if ((p[0] == 0x41 && avail == 20) || p2p_client)
-+					meta_bits |= NF_SQM_M_UTP_HINT;
-+			}
-+		}
-+	}
-+
-+	/* Keep observing in slow path until obs_pkts is reached. */
-+	if (pkts < READ_ONCE(sqm->obs_pkts)) {
-+		if (lan_port >= 1024 && peer_port >= 1024 &&
-+		    !nf_sqm_is_web_port(peer_port) &&
-+		    !nf_sqm_is_web_port(lan_port))
-+			meta_bits |= NF_SQM_M_CANDIDATE;
-+		if (mac_slot) {
-+			spin_lock_bh(&sqm->lock);
-+			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       q, cat_id, app_id, 1ULL,
-+					       skb->len, pkts == 1, now);
-+			spin_unlock_bh(&sqm->lock);
-+		}
-+		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		{
-+			u32 cur_m = READ_ONCE(ct->mark);
-+			u32 obs_m = nf_sqm_encode_obs_mark(q, flags, pkts, meta_bits);
-+
-+			do {
-+				u8 cq, cfl, cpk;
-+				u16 cmeta;
-+
-+				if (cur_m &&
-+				    (!nf_sqm_decode_mark(cur_m, &cq, &cfl, &cpk, &cmeta) ||
-+				     (cfl & (NF_SQM_F_FINAL | NF_SQM_F_FAST |
-+					     NF_SQM_F_PINNED | NF_SQM_F_EXEMPT))))
-+					break;
-+			} while (!try_cmpxchg(&ct->mark, &cur_m, obs_m));
-+		}
++		WRITE_ONCE(ct->mark,
++			   nf_sqm_encode_obs_mark(obs_q, obs_f, pkts, obs_m));
 +		return false;
 +	}
 +
-+	/* Observation window completed: finalize initial classification. */
++	/*
++	 * Negative-Match Fast-Release: no OAF rule matched. When trust_dscp==2
++	 * (Trust All LAN DSCP), honor valid LAN DSCP marks without forging
++	 * built-in app_id/cat_id; otherwise mark NF_SQM_F_FINAL non-explicit so
++	 * hardware flow offload admits immediately into default_qmask pool.
++	 */
 +	{
-+		struct nf_conn_acct *acct = nf_conn_acct_find(ct);
-+		u64 tot_pkts = pkts, tot_bytes = (u64)skb->len * pkts;
-+		u64 avg_len;
-+		u16 fin_meta = ect_flag;
++		u8 def_q = 4U, def_f = 0U;
++		u16 def_m = NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
 +
-+		if (acct) {
-+			tot_pkts = atomic64_read(&acct->counter[0].packets) +
-+				   atomic64_read(&acct->counter[1].packets);
-+			tot_bytes = atomic64_read(&acct->counter[0].bytes) +
-+				    atomic64_read(&acct->counter[1].bytes);
-+		}
-+		avg_len = div64_u64(tot_bytes, max_t(u64, tot_pkts, 1ULL));
-+
-+		spin_lock_bh(&sqm->lock);
-+		if (!app_id) {
-+			const struct nf_sqm_ep_cache_entry *ep =
-+				nf_sqm_ep_cache_get_locked(sqm, family, &lan_ip,
-+							   &peer_ip, peer_port, now);
-+			if (ep) {
-+				cat_id = ep->cat_id;
-+				app_id = ep->app_id;
-+				q = ep->queue;
-+				fin_meta |= (ep->meta & NF_SQM_FIN_BULK);
-+				if (!is_whitelisted && mac_pol != NF_SQM_MAC_POL_VIP)
-+					flags |= (ep->flags & NF_SQM_F_BT);
-+				if (ep->custom)
-+					flags |= NF_SQM_F_PINNED;
-+			}
-+		}
-+		spin_unlock_bh(&sqm->lock);
-+
-+		if (!(flags & NF_SQM_F_PINNED)) {
-+			if (nf_sqm_is_web_port(peer_port) ||
-+			    nf_sqm_is_web_port(lan_port)) {
-+				q = nf_sqm_web_queue_ct(ct);
-+				if (l4proto == IPPROTO_TCP &&
-+				    READ_ONCE(sqm->ack_demote_ratio) > 0)
-+					fin_meta |= NF_SQM_FIN_WEB_PROBE;
-+				fin_meta |= NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
-+				if (!app_id) {
-+					cat_id = NF_SQM_CAT_WEB;
-+					app_id = (l4proto == IPPROTO_UDP) ?
-+						 NF_SQM_APP_QUIC_WEB :
-+						 NF_SQM_APP_HTTPS_WEB;
-+				}
-+			} else if (avg_len <= 280 && tot_bytes <= 20480) {
-+				if (l4proto == IPPROTO_UDP) {
-+					q = 1;
-+					fin_meta |= NF_SQM_FIN_UDP_PROBE |
-+						    NF_SQM_TAG_BITS(NF_SQM_TAG_GAME_UDP);
-+					if (!app_id) {
-+						cat_id = NF_SQM_CAT_GAME;
-+						app_id = NF_SQM_APP_GAME_UDP_GEN;
-+					}
-+				} else {
-+					q = 2;
-+					fin_meta |= NF_SQM_TAG_BITS(NF_SQM_TAG_CONTROL);
-+					if (!app_id) {
-+						cat_id = NF_SQM_CAT_WORK;
-+						app_id = NF_SQM_APP_SSH_RDP;
-+					}
-+				}
-+			} else if (lan_port >= 1024 && peer_port >= 1024) {
-+				if (p2p_client && !is_whitelisted &&
-+				    mac_pol != NF_SQM_MAC_POL_VIP) {
-+					q = 7;
-+					flags |= NF_SQM_F_BT;
-+					fin_meta |= NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
-+					cat_id = NF_SQM_CAT_P2P;
-+					if (!app_id)
-+						app_id = NF_SQM_APP_BT_TCP;
-+				} else if (avg_len >= 1100) {
-+					q = 6;
-+					fin_meta |= NF_SQM_M_CANDIDATE |
-+						    NF_SQM_FIN_BULK |
-+						    NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
-+					if (!app_id) {
-+						cat_id = NF_SQM_CAT_DOWN;
-+						app_id = NF_SQM_APP_CDN_BULK;
-+					}
-+				} else {
-+					q = nf_sqm_web_queue_ct(ct);
-+					fin_meta |= NF_SQM_M_CANDIDATE |
-+						    NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
-+				}
-+			} else if (peer_port == 3389 || lan_port == 3389) {
-+				q = 1;
-+				fin_meta |= NF_SQM_TAG_BITS(NF_SQM_TAG_CONTROL);
-+				cat_id = NF_SQM_CAT_WORK;
-+				app_id = NF_SQM_APP_SSH_RDP;
-+			} else {
-+				q = nf_sqm_web_queue_ct(ct);
-+				fin_meta |= NF_SQM_TAG_BITS(NF_SQM_TAG_DEFAULT);
-+			}
-+		}
-+
-+		if (is_whitelisted)
-+			flags |= NF_SQM_F_EXEMPT;
-+		nf_sqm_apply_mac_pol_mark(mac_pol, &q, &flags, &fin_meta);
-+		if (mac_slot) {
-+			spin_lock_bh(&sqm->lock);
++		if (pkt_from_lan && READ_ONCE(sqm->trust_dscp) == 2U)
++			nf_sqm_dscp_to_queue(dsfield >> 2, &def_q, &def_f, &def_m);
++		def_m |= ect_flag;
++		nf_sqm_apply_mac_pol_mark(mac_pol, mac_pol_q, &def_q, &def_f, &def_m);
++		if (mac_slot)
 +			nf_sqm_mac_acct_locked(sqm, mac_slot, !pkt_from_lan,
-+					       q, cat_id, app_id, 1ULL,
++					       def_q, cat_id, app_id, 1ULL,
 +					       skb->len, false, now);
-+			spin_unlock_bh(&sqm->lock);
-+		}
++		spin_unlock_bh(&sqm->lock);
 +		nf_sqm_ct_tag_save(sqm, ct, mac_slot, mac_gen, cat_id, app_id);
-+		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(q, flags, fin_meta));
++		WRITE_ONCE(ct->mark, nf_sqm_encode_final_mark(def_q, def_f, def_m));
 +	}
 +	return true;
 +}
 +
 +void nf_flow_sqm_stamp_ct_skb(struct net *net,
-+					   const struct nf_conn *ct,
-+					   struct sk_buff *skb)
++			      const struct nf_conn *ct,
++			      struct sk_buff *skb)
 +{
 +	struct nf_sqm_net *sqm;
 +	u32 raw_mark;
@@ -5322,11 +4948,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (unlikely(!net || !ct || !skb))
 +		return;
 +	sqm = rcu_dereference_raw(net->ft.sqm);
-+	if (!sqm || !READ_ONCE(sqm->enabled))
++	if (!nf_sqm_split_active(sqm))
 +		return;
 +	raw_mark = READ_ONCE(ct->mark);
 +	if (raw_mark != NF_SQM_MARK_L7_DROP &&
-+	    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta_bits))
++	    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta_bits) &&
++	    nf_sqm_mark_is_explicit(raw_mark, flags))
 +		skb->priority = nf_sqm_encode_skb_prio(q);
 +}
 +EXPORT_SYMBOL_GPL(nf_flow_sqm_stamp_ct_skb);
@@ -5337,9 +4964,11 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			 const struct net_device *outdev,
 +			 unsigned int thoff)
 +{
-+	bool ready = __nf_flow_sqm_observe(net, skb, ct, dir, indev, outdev,
-+					   thoff);
++	bool ready;
 +
++	local_bh_disable();
++	ready = __nf_flow_sqm_observe(net, skb, ct, dir, indev, outdev, thoff);
++	local_bh_enable();
 +	nf_flow_sqm_stamp_ct_skb(net, ct, skb);
 +	return ready;
 +}
@@ -5353,37 +4982,50 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	u16 mac_gen = 0, app_id = 0, cap_app = 0U, meta = 0U;
 +	u64 low_up = 0, low_dn = 0;
 +	u32 raw_mark;
++	bool was_dropped, is_udp443;
 +
 +	if (unlikely(!net || !ct))
 +		return true;
 +	raw_mark = READ_ONCE(ct->mark);
-+	if (raw_mark == NF_SQM_MARK_L7_DROP)
-+		return false;
++	was_dropped = (raw_mark == NF_SQM_MARK_L7_DROP);
 +	sqm = rcu_dereference_raw(net->ft.sqm);
-+	if (!sqm || !READ_ONCE(sqm->mac_rules_count))
++	if (!sqm || !READ_ONCE(sqm->mac_rules_count)) {
++		if (was_dropped)
++			WRITE_ONCE(ct->mark, 0U);
 +		return true;
++	}
 +
 +	nf_sqm_ct_tag_load(sqm, ct, &mac_slot, &mac_gen, &cat_id, &app_id);
 +	if (!mac_slot || mac_slot > NF_SQM_MAX_MACS)
-+		return true;
++		return !was_dropped;
 +
++	is_udp443 = nf_sqm_ct_is_udp443(ct);
 +	spin_lock_bh(&sqm->lock);
 +	if (!nf_sqm_mac_slot_valid_locked(sqm, mac_slot, mac_gen)) {
 +		spin_unlock_bh(&sqm->lock);
++		if (was_dropped)
++			WRITE_ONCE(ct->mark, 0U);
 +		return true;
 +	}
 +	l7_pol = nf_sqm_mac_eval_l7_locked(
 +		sqm, sqm->macs_pool[mac_slot - 1U].mac,
-+		cat_id, app_id, &low_up, &low_dn,
++		cat_id, app_id, is_udp443, &low_up, &low_dn,
 +		&target_q, &ev_code, &cap_cat, &cap_app);
 +	if (l7_pol == NF_SQM_MAC_POL_BLOCK) {
-+		nf_sqm_audit_push_locked(
-+			sqm, sqm->macs_pool[mac_slot - 1U].mac,
-+			ev_code ? ev_code : NF_SQM_AUDIT_APP_BLOCK,
-+			cat_id, app_id, 0U, 0ULL);
++		if (!was_dropped)
++			nf_sqm_audit_push_locked(
++				sqm, sqm->macs_pool[mac_slot - 1U].mac,
++				ev_code ? ev_code : NF_SQM_AUDIT_APP_BLOCK,
++				cat_id, app_id, 0U, 0ULL);
 +		spin_unlock_bh(&sqm->lock);
-+		WRITE_ONCE(ct->mark, NF_SQM_MARK_L7_DROP);
++		if (!was_dropped)
++			WRITE_ONCE(ct->mark, NF_SQM_MARK_L7_DROP);
 +		return false;
++	}
++	if (was_dropped) {
++		/* Policy unblocked or time window ended: clear sticky L7 drop mark */
++		WRITE_ONCE(ct->mark, 0U);
++		raw_mark = 0U;
 +	}
 +	if (l7_pol == NF_SQM_MAC_POL_LOW && (cap_cat || cap_app)) {
 +		nf_sqm_ensure_l7_low_cap_locked(
@@ -5397,7 +5039,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	spin_unlock_bh(&sqm->lock);
 +
 +	if (l7_pol == NF_SQM_MAC_POL_LOW &&
-+	    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta) && q != 7U) {
++	    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta) &&
++	    (flags & NF_SQM_F_FINAL) && q != 7U) {
 +		WRITE_ONCE(ct->mark,
 +			   nf_sqm_encode_final_mark(
 +				   7U, (flags & ~(NF_SQM_F_EXEMPT | NF_SQM_F_PINNED)) |
@@ -5405,6 +5048,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	} else if ((l7_pol == NF_SQM_MAC_POL_VIP ||
 +		    l7_pol == NF_SQM_MAC_POL_QUEUE) &&
 +		   nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta) &&
++		   (flags & NF_SQM_F_FINAL) &&
 +		   q != (target_q & 7U)) {
 +		WRITE_ONCE(ct->mark,
 +			   nf_sqm_encode_final_mark(
@@ -5423,21 +5067,27 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +{
 +	u8 q = 4, flags = 0, pkts = 0;
 +	u16 meta = 0;
++	u32 raw_mark;
 +
-+	if (flow && flow->ct &&
-+	    nf_sqm_decode_mark(READ_ONCE(flow->ct->mark), &q, &flags,
-+			       &pkts, &meta)) {
-+		if (out_flags)
-+			*out_flags = flags;
-+		if (out_meta)
-+			*out_meta = meta;
-+		return q & 7;
++	if (flow && flow->ct) {
++		raw_mark = READ_ONCE(flow->ct->mark);
++		if (nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta)) {
++			if (out_flags)
++				*out_flags = flags;
++			if (out_meta)
++				*out_meta = meta;
++			if (nf_sqm_split_active(sqm) &&
++			    nf_sqm_mark_is_explicit(raw_mark, flags))
++				return q & 7U;
++			return nf_sqm_split_active(sqm) ? 4U : nf_sqm_ct_hash_q8(flow->ct);
++		}
 +	}
 +	if (out_flags)
 +		*out_flags = 0;
 +	if (out_meta)
 +		*out_meta = 0;
-+	return (flow && flow->ct) ? nf_sqm_web_queue_ct(flow->ct) : 4;
++	return (flow && flow->ct && !nf_sqm_split_active(sqm)) ?
++	       nf_sqm_ct_hash_q8(flow->ct) : 4U;
 +}
 +
 +static void nf_sqm_flow_update_bound_queue(struct nf_sqm_net *sqm,
@@ -5461,7 +5111,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	}
 +}
 +
-+static void nf_sqm_flow_release_probe(struct nf_sqm_net *sqm,
++static __maybe_unused void nf_sqm_flow_release_probe(struct nf_sqm_net *sqm,
 +				      struct flow_offload *flow)
 +{
 +	bool had_probe = false;
@@ -5590,7 +5240,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			if (nf_sqm_mac_slot_valid_locked(sqm, mac_slot, mac_gen))
 +				init_mac_pol = nf_sqm_mac_eval_policy_locked(
 +					sqm, sqm->macs_pool[mac_slot - 1U].mac,
-+					NULL, NULL);
++					NULL, NULL, NULL);
 +			spin_unlock_bh(&sqm->lock);
 +		}
 +		if (init_mac_pol == NF_SQM_MAC_POL_BLOCK) {
@@ -5598,27 +5248,14 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			schedule_work(&sqm->gc_kick_work);
 +		} else if (READ_ONCE(sqm->enabled) &&
 +			   (init_mac_pol == NF_SQM_MAC_POL_VIP ||
++			    init_mac_pol == NF_SQM_MAC_POL_QUEUE ||
 +			    init_mac_pol == NF_SQM_MAC_POL_LOW)) {
 +			WRITE_ONCE(flow->sqm_mac_pol_applied, init_mac_pol);
 +			WRITE_ONCE(flow->sqm_pre_pol_mark, 0U);
 +		}
 +	}
 +
-+	if (READ_ONCE(sqm->enabled) &&
-+	    !(flags & (NF_SQM_F_BT | NF_SQM_F_PINNED | NF_SQM_F_EXEMPT))) {
-+		int cur_probes = atomic_read(&sqm->active_probes);
-+
-+		if ((meta & (NF_SQM_M_CANDIDATE | NF_SQM_FIN_UDP_PROBE)) &&
-+		    cur_probes < NF_SQM_MAX_HW_PROBES) {
-+			atomic_inc(&sqm->active_probes);
-+			want_probe = true;
-+		} else if ((meta & NF_SQM_FIN_WEB_PROBE) &&
-+			   cur_probes < (NF_SQM_MAX_HW_PROBES >> 1)) {
-+			atomic_inc(&sqm->active_probes);
-+			want_probe = true;
-+			web_probe = true;
-+		}
-+	}
++	(void)meta;
 +
 +	spin_lock_bh(&flow->hw_lock);
 +	if (!flow->sqm_bound) {
@@ -5660,9 +5297,9 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (!mac_slot)
 +		return;
 +	b0 = (u64)atomic64_xchg(&flow->sqm_pend_bytes[FLOW_OFFLOAD_DIR_ORIGINAL], 0);
-+	p0 = (u64)(u32)atomic_xchg(&flow->sqm_pend_pkts[FLOW_OFFLOAD_DIR_ORIGINAL], 0);
++	p0 = (u64)atomic64_xchg(&flow->sqm_pend_pkts[FLOW_OFFLOAD_DIR_ORIGINAL], 0);
 +	b1 = (u64)atomic64_xchg(&flow->sqm_pend_bytes[FLOW_OFFLOAD_DIR_REPLY], 0);
-+	p1 = (u64)(u32)atomic_xchg(&flow->sqm_pend_pkts[FLOW_OFFLOAD_DIR_REPLY], 0);
++	p1 = (u64)atomic64_xchg(&flow->sqm_pend_pkts[FLOW_OFFLOAD_DIR_REPLY], 0);
 +	if (!b0 && !b1)
 +		return;
 +
@@ -5706,6 +5343,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (!sqm)
 +		return;
 +
++	/* Lock order: sqm->lock -> flow->hw_lock (matches nf_sqm_flow_sync_cap). */
++	spin_lock_bh(&sqm->lock);
 +	spin_lock_bh(&flow->hw_lock);
 +	if (flow->sqm_bound) {
 +		flow->sqm_bound = false;
@@ -5723,22 +5362,22 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	}
 +	spin_unlock_bh(&flow->hw_lock);
 +
-+	if (was_bound) {
-+		nf_sqm_flush_flow_mac_pend(net, sqm, flow, q & 7);
-+		atomic_dec(&sqm->qstats[q & 7].flows);
-+	}
-+	if (had_probe)
-+		atomic_dec(&sqm->active_probes);
 +	if (cap_id > 0 && cap_id <= NF_SQM_MAX_FLOW_CAPS) {
-+		spin_lock_bh(&sqm->lock);
 +		if (sqm->flow_caps[cap_id - 1].used &&
 +		    sqm->flow_caps[cap_id - 1].cookie == cap_cookie) {
 +			if (sqm->flow_caps[cap_id - 1].bound_flows > 0)
 +				sqm->flow_caps[cap_id - 1].bound_flows--;
 +			sqm->flow_caps[cap_id - 1].last_active = jiffies;
 +		}
-+		spin_unlock_bh(&sqm->lock);
 +	}
++	spin_unlock_bh(&sqm->lock);
++
++	if (was_bound) {
++		nf_sqm_flush_flow_mac_pend(net, sqm, flow, q & 7);
++		atomic_dec(&sqm->qstats[q & 7].flows);
++	}
++	if (had_probe)
++		atomic_dec(&sqm->active_probes);
 +}
 +
 +/*
@@ -5788,7 +5427,10 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		 rt_pps_sec >= NF_SQM_HI_LIGHT_RT_PPS)
 +		new_stage = NF_SQM_HI_LIGHT;
 +
-+	if (new_stage > NF_SQM_HI_IDLE) {
++	if (!nf_sqm_split_active(sqm)) {
++		if (cur_stage > NF_SQM_HI_IDLE)
++			WRITE_ONCE(sqm->hi_prio_busy, NF_SQM_HI_IDLE);
++	} else if (new_stage > NF_SQM_HI_IDLE) {
 +		if (new_stage >= cur_stage) {
 +			sqm->hi_busy_until = now + NF_SQM_HI_HOLD_JIFFIES;
 +			WRITE_ONCE(sqm->hi_prio_busy, new_stage);
@@ -5867,10 +5509,9 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +static inline bool nf_sqm_ds_bulk_plcr_active(const struct nf_sqm_net *sqm,
 +					      u8 mode)
 +{
-+	/* In auto mode, Q6 relies on work-conserving hardware DWRR without hard-drop PLCR oscillation */
-+	if (mode != NF_SQM_DS_POLICE)
-+		return false;
-+	return READ_ONCE(sqm->hi_prio_busy) >= NF_SQM_HI_LIGHT;
++	return mode == NF_SQM_DS_POLICE ||
++	       (mode == NF_SQM_DS_AUTO &&
++		READ_ONCE(sqm->hi_prio_busy) >= NF_SQM_HI_HEAVY);
 +}
 +
 +void nf_flow_sqm_stamp_skb(struct flow_offload *flow, int dir,
@@ -5878,27 +5519,23 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +{
 +	struct net *net;
 +	struct nf_sqm_net *sqm;
-+	u8 q, hw_q, flags = 0;
-+	u16 meta = 0;
++	u32 raw_mark;
++	u8 q = 4U, flags = 0U, pkts = 0U;
++	u16 meta = 0U;
 +
++	(void)dir;
 +	if (unlikely(!flow || !flow->ct || !skb))
 +		return;
 +	net = nf_ct_net(flow->ct);
 +	sqm = net ? rcu_dereference_raw(net->ft.sqm) : NULL;
-+	if (!sqm || !READ_ONCE(sqm->enabled))
++	if (!nf_sqm_split_active(sqm))
 +		return;
 +
-+	q = nf_sqm_flow_queue(sqm, flow, &flags, &meta);
-+	hw_q = q & 7U;
-+	if (dir >= 0 && dir < FLOW_OFFLOAD_DIR_MAX &&
-+	    READ_ONCE(flow->sqm_ack_demote) &&
-+	    hw_q >= 2 && hw_q <= 5 &&
-+	    !(flags & (NF_SQM_F_PINNED | NF_SQM_F_EXEMPT)) &&
-+	    nf_sqm_tuple_egress_is_wan(net, sqm, flow,
-+				       (enum flow_offload_tuple_dir)dir))
-+		hw_q = 6U;
-+
-+	skb->priority = nf_sqm_encode_skb_prio(hw_q);
++	raw_mark = READ_ONCE(flow->ct->mark);
++	if (raw_mark != NF_SQM_MARK_L7_DROP &&
++	    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta) &&
++	    nf_sqm_mark_is_explicit(raw_mark, flags))
++		skb->priority = nf_sqm_encode_skb_prio(q & 7U);
 +}
 +EXPORT_SYMBOL_GPL(nf_flow_sqm_stamp_skb);
 +
@@ -5907,11 +5544,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +{
 +	struct net *net;
 +	struct nf_sqm_net *sqm;
-+	u8 q, flags = 0, mac_slot;
-+	u16 meta = 0, keep_ect = 0;
-+	u64 up_bytes, down_bytes, up_pkts, thresh;
-+	u32 ack_ratio;
-+	bool orig_is_wan;
++	u8 q, mac_slot;
 +
 +	if (!pkts && !bytes)
 +		return;
@@ -5923,216 +5556,30 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (!sqm)
 +		return;
 +
-+	q = nf_sqm_flow_queue(sqm, flow, &flags, &meta);
-+	keep_ect = meta & NF_SQM_FIN_ECT;
++	q = nf_sqm_flow_queue(sqm, flow, NULL, NULL);
 +	atomic64_add(pkts, &sqm->qstats[q].pkts);
 +	atomic64_add(bytes, &sqm->qstats[q].bytes);
-+	nf_sqm_note_hi_traffic(sqm, q, pkts, bytes);
++	if (nf_sqm_split_active(sqm))
++		nf_sqm_note_hi_traffic(sqm, q, pkts, bytes);
++	else if (READ_ONCE(sqm->mac_rules_count) > 0)
++		nf_sqm_refresh_hi_busy(sqm, false);
 +
 +	if (dir >= 0 && dir < FLOW_OFFLOAD_DIR_MAX) {
 +		atomic64_add(bytes, &flow->sqm_bytes[dir]);
 +		atomic64_add(pkts, &flow->sqm_pkts[dir]);
 +		mac_slot = READ_ONCE(flow->sqm_mac_slot);
-+		if (mac_slot > 0 && bytes > 0) {
-+			int pend_p;
++		if (mac_slot > 0 && bytes > 0 &&
++		    (READ_ONCE(sqm->enabled) || READ_ONCE(sqm->mac_rules_count) > 0)) {
++			s64 pend_p;
 +
 +			atomic64_add(bytes, &flow->sqm_pend_bytes[dir]);
-+			pend_p = atomic_add_return((int)min_t(u64, pkts, 1024ULL),
-+						   &flow->sqm_pend_pkts[dir]);
++			pend_p = atomic64_add_return((s64)pkts,
++						     &flow->sqm_pend_pkts[dir]);
 +			if (hw || pend_p >= 16 ||
 +			    time_after_eq(jiffies,
 +					  READ_ONCE(flow->sqm_mac_flush_ts) + HZ / 4))
 +				nf_sqm_flush_flow_mac_pend(net, sqm, flow, q);
 +		}
-+	}
-+
-+	if (!READ_ONCE(sqm->enabled) ||
-+	    (flags & (NF_SQM_F_BT | NF_SQM_F_PINNED | NF_SQM_F_EXEMPT)))
-+		return;
-+
-+	if (hw && (meta & NF_SQM_FIN_UDP_PROBE) && q == 1) {
-+		unsigned long now __maybe_unused = jiffies;
-+		unsigned long prev = READ_ONCE(flow->sqm_probe_ts);
-+		u32 max_pps = READ_ONCE(sqm->udp_game_max_pps);
-+
-+		WRITE_ONCE(flow->sqm_probe_ts, now);
-+		if (max_pps > 0 && prev && time_after(now, prev)) {
-+			unsigned long dt = max_t(unsigned long, now - prev, HZ / 2);
-+			u64 pps = div64_u64(pkts * (u64)HZ, (u64)dt);
-+			u64 avg_pkt = div64_u64(bytes, max_t(u64, pkts, 1ULL));
-+
-+			if ((pps > max_pps && pkts >= 64) ||
-+			    (bytes >= (2ULL << 20) && avg_pkt >= 900)) {
-+				u8 dq = (avg_pkt >= 1000) ? 6 : 5;
-+				u16 dm = keep_ect | NF_SQM_M_CANDIDATE |
-+					 (dq == 6 ? NF_SQM_FIN_BULK : 0) |
-+					 NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
-+
-+				WRITE_ONCE(flow->ct->mark,
-+					   nf_sqm_encode_final_mark(dq, 0, dm));
-+				atomic64_inc(&sqm->demotions_pps);
-+				nf_sqm_flow_update_bound_queue(sqm, flow, dq);
-+				if (dq == 5)
-+					nf_sqm_flow_release_probe(sqm, flow);
-+				return;
-+			}
-+		}
-+	}
-+
-+	orig_is_wan = nf_sqm_tuple_egress_is_wan(net, sqm, flow,
-+						 FLOW_OFFLOAD_DIR_ORIGINAL);
-+	up_bytes = (u64)(orig_is_wan ?
-+		atomic64_read(&flow->sqm_bytes[FLOW_OFFLOAD_DIR_ORIGINAL]) :
-+		atomic64_read(&flow->sqm_bytes[FLOW_OFFLOAD_DIR_REPLY]));
-+	down_bytes = (u64)(orig_is_wan ?
-+		atomic64_read(&flow->sqm_bytes[FLOW_OFFLOAD_DIR_REPLY]) :
-+		atomic64_read(&flow->sqm_bytes[FLOW_OFFLOAD_DIR_ORIGINAL]));
-+	up_pkts = (u64)(orig_is_wan ?
-+		atomic64_read(&flow->sqm_pkts[FLOW_OFFLOAD_DIR_ORIGINAL]) :
-+		atomic64_read(&flow->sqm_pkts[FLOW_OFFLOAD_DIR_REPLY]));
-+
-+	if (hw && READ_ONCE(flow->sqm_web_probe)) {
-+		u8 polls = READ_ONCE(flow->sqm_probe_polls);
-+
-+		if (polls < U8_MAX)
-+			polls++;
-+		WRITE_ONCE(flow->sqm_probe_polls, polls);
-+		if (polls >= 3 && (up_bytes + down_bytes) < (512ULL << 10)) {
-+			nf_sqm_flow_release_probe(sqm, flow);
-+			return;
-+		}
-+	}
-+
-+	ack_ratio = READ_ONCE(sqm->ack_demote_ratio);
-+	if (ack_ratio > 0 && !READ_ONCE(flow->sqm_ack_demote) &&
-+	    q >= 2 && q <= 5 && down_bytes >= (4ULL << 20) &&
-+	    up_pkts >= 64 && div64_u64(down_bytes, ack_ratio) >= up_bytes &&
-+	    div64_u64(up_bytes, up_pkts) < 96ULL) {
-+		WRITE_ONCE(flow->sqm_ack_demote, true);
-+		atomic64_inc(&sqm->demotions_ack);
-+	}
-+
-+	if (!(meta & (NF_SQM_M_CANDIDATE | NF_SQM_FIN_WEB_PROBE)))
-+		return;
-+
-+	thresh = READ_ONCE(sqm->elephant_bytes);
-+	if (!thresh)
-+		return;
-+
-+	/*
-+	 * Swarm-Aware Elephant Disambiguation:
-+	 * Only classify heavy upload as Q7 BT if the client exhibits multi-peer
-+	 * swarm activity (bt_hits > 0 or fanout >= max(6, fanout_thresh/3));
-+	 * single-server cloud/NAS backups cleanly demote to Q6 Bulk without
-+	 * poisoning learned BT ports!
-+	 */
-+	if ((meta & NF_SQM_M_CANDIDATE) &&
-+	    (up_bytes >= (thresh >> 1) ||
-+	     (down_bytes >= thresh && up_bytes >= (thresh >> 2)))) {
-+		struct nf_sqm_addr lan_ip, peer_ip;
-+		u16 lan_port = 0, peer_port = 0;
-+		u8 family = 0, l4proto = 0;
-+		bool is_swarm = false;
-+
-+		nf_sqm_extract_endpoints_ct(flow->ct, orig_is_wan, &family,
-+					    &lan_ip, &lan_port,
-+					    &peer_ip, &peer_port, &l4proto);
-+		spin_lock_bh(&sqm->lock);
-+		{
-+			struct nf_sqm_client_entry *ce =
-+				nf_sqm_client_get_locked(sqm, family, &lan_ip,
-+							 false, jiffies);
-+			u32 swarm_fo = max_t(u32, 6U, sqm->fanout_thresh / 3U);
-+
-+			if (ce && (ce->bt_hits > 0 ||
-+				   ce->fanout_count >= swarm_fo ||
-+				   time_before(jiffies, ce->p2p_until)))
-+				is_swarm = true;
-+			if (is_swarm) {
-+				if (!orig_is_wan && lan_port >= 1024)
-+					nf_sqm_port_learn_locked(
-+						sqm, family, &lan_ip, lan_port,
-+						orig_is_wan,
-+						NF_SQM_SRC_ELEPHANT, jiffies);
-+				nf_sqm_client_mark_bt_locked(
-+					sqm, family, &lan_ip,
-+					NF_SQM_SRC_ELEPHANT, jiffies);
-+			}
-+		}
-+		spin_unlock_bh(&sqm->lock);
-+
-+		if (is_swarm) {
-+			WRITE_ONCE(flow->sqm_cat_id, NF_SQM_CAT_P2P);
-+			if (!READ_ONCE(flow->sqm_app_id))
-+				WRITE_ONCE(flow->sqm_app_id, NF_SQM_APP_BT_TCP);
-+			WRITE_ONCE(flow->ct->mark,
-+				   nf_sqm_encode_final_mark(
-+					   7, NF_SQM_F_BT,
-+					   keep_ect | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED)));
-+			atomic64_inc(&sqm->demotions_elephant);
-+			nf_sqm_flow_update_bound_queue(sqm, flow, 7);
-+		} else if (q != 6) {
-+			u16 bm = keep_ect | NF_SQM_FIN_BULK |
-+				 NF_SQM_M_CANDIDATE |
-+				 NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
-+
-+			if (!READ_ONCE(flow->sqm_app_id)) {
-+				WRITE_ONCE(flow->sqm_cat_id, NF_SQM_CAT_CLOUD);
-+				WRITE_ONCE(flow->sqm_app_id, NF_SQM_APP_CLOUD_SYNC);
-+			}
-+			WRITE_ONCE(flow->ct->mark,
-+				   nf_sqm_encode_final_mark(6, 0, bm));
-+			atomic64_inc(&sqm->demotions_bulk);
-+			nf_sqm_flow_update_bound_queue(sqm, flow, 6);
-+		}
-+		nf_sqm_flow_release_probe(sqm, flow);
-+	} else if (down_bytes >= thresh) {
-+		struct nf_sqm_addr lan_ip, peer_ip;
-+		u16 lan_port = 0, peer_port = 0;
-+		u8 family = 0, l4proto = 0;
-+		bool p2p_active = false;
-+
-+		if (meta & NF_SQM_M_CANDIDATE) {
-+			nf_sqm_extract_endpoints_ct(flow->ct, orig_is_wan, &family,
-+						    &lan_ip, &lan_port,
-+						    &peer_ip, &peer_port, &l4proto);
-+			spin_lock_bh(&sqm->lock);
-+			{
-+				struct nf_sqm_client_entry *ce =
-+					nf_sqm_client_get_locked(sqm, family, &lan_ip,
-+								 false, jiffies);
-+				p2p_active = ce && time_before(jiffies, ce->p2p_until);
-+			}
-+			spin_unlock_bh(&sqm->lock);
-+		}
-+
-+		if (p2p_active) {
-+			WRITE_ONCE(flow->sqm_cat_id, NF_SQM_CAT_P2P);
-+			if (!READ_ONCE(flow->sqm_app_id))
-+				WRITE_ONCE(flow->sqm_app_id, NF_SQM_APP_BT_TCP);
-+			WRITE_ONCE(flow->ct->mark,
-+				   nf_sqm_encode_final_mark(
-+					   7, NF_SQM_F_BT,
-+					   keep_ect | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED)));
-+			atomic64_inc(&sqm->demotions_elephant);
-+			nf_sqm_flow_update_bound_queue(sqm, flow, 7);
-+		} else if (q != 6) {
-+			u16 bm = keep_ect | NF_SQM_FIN_BULK |
-+				 (meta & NF_SQM_M_CANDIDATE) |
-+				 NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED);
-+
-+			if (!READ_ONCE(flow->sqm_app_id) ||
-+			    READ_ONCE(flow->sqm_app_id) == NF_SQM_APP_HTTPS_WEB ||
-+			    READ_ONCE(flow->sqm_app_id) == NF_SQM_APP_HTTP_WEB) {
-+				WRITE_ONCE(flow->sqm_cat_id, NF_SQM_CAT_DOWN);
-+				WRITE_ONCE(flow->sqm_app_id, NF_SQM_APP_CDN_BULK);
-+			}
-+			WRITE_ONCE(flow->ct->mark,
-+				   nf_sqm_encode_final_mark(6, 0, bm));
-+			atomic64_inc(&sqm->demotions_bulk);
-+			nf_sqm_flow_update_bound_queue(sqm, flow, 6);
-+		}
-+		nf_sqm_flow_release_probe(sqm, flow);
 +	}
 +}
 +
@@ -6144,7 +5591,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return;
 +	atomic64_add(pkts, &sqm->qstats[queue & 7U].pkts);
 +	atomic64_add(bytes, &sqm->qstats[queue & 7U].bytes);
-+	nf_sqm_note_hi_traffic(sqm, queue & 7U, pkts, bytes);
++	if (nf_sqm_split_active(sqm))
++		nf_sqm_note_hi_traffic(sqm, queue & 7U, pkts, bytes);
 +}
 +
 +/*
@@ -6156,8 +5604,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			    enum flow_offload_tuple_dir dir, u32 path[4])
 +{
 +	struct nf_sqm_net *sqm;
-+	u8 q, mac_slot, cat_id;
-+	u16 app_id, scope_app = 0;
++	u8 q, mac_slot, cat_id, mac_gen7 = 0;
++	u16 app_id, scope_app = 0, mac_gen;
 +	bool egress_wan;
 +
 +	if (unlikely(!net || !flow || !path))
@@ -6169,94 +5617,85 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	q = nf_sqm_flow_queue(sqm, flow, NULL, NULL) & 7U;
 +	egress_wan = nf_sqm_tuple_egress_is_wan(net, sqm, flow, dir);
 +	mac_slot = READ_ONCE(flow->sqm_mac_slot);
++	mac_gen = READ_ONCE(flow->sqm_mac_gen);
 +	cat_id = READ_ONCE(flow->sqm_cat_id) & 0x0fU;
 +	app_id = READ_ONCE(flow->sqm_app_id);
 +
-+	if (mac_slot > 0 && mac_slot <= NF_SQM_MAX_MACS && app_id > 0) {
++	if (mac_slot > 0 && mac_slot <= NF_SQM_MAX_MACS) {
 +		unsigned int i, j;
-+		bool new_generic = (app_id == NF_SQM_APP_PURE_ACK ||
-+				    app_id == NF_SQM_APP_DNS ||
-+				    app_id == NF_SQM_APP_NTP_DHCP ||
-+				    app_id == NF_SQM_APP_QUIC_WEB ||
-+				    app_id == NF_SQM_APP_HTTPS_WEB ||
-+				    app_id == NF_SQM_APP_HTTP_WEB);
-+		unsigned long now __maybe_unused = jiffies;
 +
 +		spin_lock_bh(&sqm->lock);
-+		if (nf_sqm_mac_slot_valid_locked(sqm, mac_slot,
-+						 READ_ONCE(flow->sqm_mac_gen))) {
++		if (nf_sqm_mac_slot_valid_locked(sqm, mac_slot, mac_gen)) {
 +			struct nf_sqm_mac_entry *m = &sqm->macs_pool[mac_slot - 1U];
-+			u16 *sa = m->scope_apps;
 +
-+			for (i = 0; i < NF_SQM_MAC_SCOPE_APPS; i++) {
-+				if (sa[i] == app_id) {
-+					scope_app = app_id;
-+					break;
-+				}
-+				if (!sa[i]) {
-+					sa[i] = app_id;
-+					scope_app = app_id;
-+					break;
-+				}
-+			}
-+			if (!scope_app && !new_generic) {
-+				int victim = -1;
-+				u64 victim_score = U64_MAX;
-+				u64 new_bytes = 0;
++			mac_gen7 = (u8)(mac_gen & 0x7fU);
++			if (app_id > 0) {
++				u16 *sa = m->scope_apps;
 +
-+				for (j = 0; j < NF_SQM_MAC_TOP_APPS; j++) {
-+					if (m->apps[j].app_id == app_id) {
-+						new_bytes = m->apps[j].bytes;
++				for (i = 0; i < NF_SQM_MAC_SCOPE_APPS; i++) {
++					if (sa[i] == app_id) {
++						scope_app = app_id;
++						break;
++					}
++					if (!sa[i]) {
++						sa[i] = app_id;
++						scope_app = app_id;
 +						break;
 +					}
 +				}
-+				for (i = 0; i < NF_SQM_MAC_SCOPE_APPS; i++) {
-+					u16 cur_id = sa[i];
-+					bool cur_gen = (cur_id == NF_SQM_APP_PURE_ACK ||
-+							cur_id == NF_SQM_APP_DNS ||
-+							cur_id == NF_SQM_APP_NTP_DHCP ||
-+							cur_id == NF_SQM_APP_QUIC_WEB ||
-+							cur_id == NF_SQM_APP_HTTPS_WEB ||
-+							cur_id == NF_SQM_APP_HTTP_WEB);
-+					u64 score = 0;
-+					bool found = false;
++				if (!scope_app) {
++					int victim = -1;
++					u64 victim_score = U64_MAX;
++					u64 new_bytes = 0;
 +
 +					for (j = 0; j < NF_SQM_MAC_TOP_APPS; j++) {
-+						if (m->apps[j].app_id == cur_id) {
-+							found = true;
-+							if (nf_sqm_mono_sec() > m->apps[j].last_sec + 120U)
-+								score = 1ULL;
-+							else if (cur_gen)
-+								score = 2ULL;
-+							else
-+								score = 16ULL + m->apps[j].bytes;
++						if (m->apps[j].app_id == app_id) {
++							new_bytes = m->apps[j].bytes;
 +							break;
 +						}
 +					}
-+					if (!found)
-+						score = cur_gen ? 0ULL : 1ULL;
-+					if (score < victim_score) {
-+						victim_score = score;
-+						victim = (int)i;
++					for (i = 0; i < NF_SQM_MAC_SCOPE_APPS; i++) {
++						u16 cur_id = sa[i];
++						u64 score = 1ULL;
++
++						for (j = 0; j < NF_SQM_MAC_TOP_APPS; j++) {
++							if (m->apps[j].app_id == cur_id) {
++								if (nf_sqm_mono_sec() > m->apps[j].last_sec + 120U)
++									score = 1ULL;
++								else
++									score = 16ULL + m->apps[j].bytes;
++								break;
++							}
++						}
++						if (score < victim_score) {
++							victim_score = score;
++							victim = (int)i;
++						}
++					}
++					if (victim >= 0 &&
++					    (victim_score < 16ULL ||
++					     (new_bytes > 0 && new_bytes + 16ULL > victim_score))) {
++						sa[victim] = app_id;
++						scope_app = app_id;
 +					}
 +				}
-+				if (victim >= 0 &&
-+				    (victim_score < 16ULL ||
-+				     (new_bytes > 0 && new_bytes + 16ULL > victim_score))) {
-+					sa[victim] = app_id;
-+					scope_app = app_id;
-+				}
 +			}
++		} else {
++			mac_slot = 0;
 +		}
 +		spin_unlock_bh(&sqm->lock);
++	} else {
++		mac_slot = 0;
 +	}
 +
 +	path[0] = (path[0] & 0x0000ffffU) |
 +		  ((u32)(q + 1U) << 24) |
-+		  (egress_wan ? 0U : BIT(28));
++		  (egress_wan ? 0U : BIT(28)) |
++		  ((u32)((mac_gen7 >> 4) & 0x07U) << 29);
 +	path[1] = (path[1] & 0x0000ffffU) |
 +		  ((u32)mac_slot << 16) |
-+		  ((u32)cat_id << 24);
++		  ((u32)cat_id << 24) |
++		  ((u32)(mac_gen7 & 0x0fU) << 28);
 +	path[2] = (path[2] & 0x0000ffffU) |
 +		  ((u32)scope_app << 16);
 +}
@@ -6265,7 +5704,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			       u64 pkts, u64 bytes)
 +{
 +	struct nf_sqm_net *sqm;
-+	u8 q_tag, q, mac_slot, cat_id;
++	u8 q_tag, q, mac_slot, cat_id, mac_gen7;
 +	u16 app_id;
 +	bool is_dl;
 +
@@ -6282,16 +5721,20 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	is_dl = !!(path[0] & BIT(28));
 +	mac_slot = (path[1] >> 16) & 0xffU;
 +	cat_id = (path[1] >> 24) & 0x0fU;
++	mac_gen7 = (u8)(((path[1] >> 28) & 0x0fU) |
++			(((path[0] >> 29) & 0x07U) << 4));
 +	app_id = (u16)(path[2] >> 16);
 +
 +	atomic64_add(pkts, &sqm->qstats[q].pkts);
 +	atomic64_add(bytes, &sqm->qstats[q].bytes);
 +	nf_sqm_note_hi_traffic(sqm, q, pkts, bytes);
 +
-+	if (mac_slot > 0 && bytes > 0) {
++	if (mac_slot > 0 && mac_slot <= NF_SQM_MAX_MACS && bytes > 0) {
 +		spin_lock_bh(&sqm->lock);
-+		nf_sqm_mac_acct_locked(sqm, mac_slot, is_dl, q, cat_id, app_id,
-+				       pkts, bytes, false, jiffies);
++		if (sqm->macs_pool[mac_slot - 1U].used &&
++		    ((u8)(sqm->macs_pool[mac_slot - 1U].gen & 0x7fU) == mac_gen7))
++			nf_sqm_mac_acct_locked(sqm, mac_slot, is_dl, q, cat_id,
++					       app_id, pkts, bytes, false, jiffies);
 +		spin_unlock_bh(&sqm->lock);
 +	}
 +}
@@ -6327,7 +5770,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	u8 q = 0, flags = 0, ds_act = 0;
 +	u16 meta = 0, cap_id, cap_cookie;
 +	u32 gen, wash_bits = 0, cap_bits = 0;
-+	bool sq_en;
++	bool sq_en, split_en, mark_ok = false, mark_explicit = false;
++	u8 pkts = 0U;
 +
 +	if (unlikely(!net || !flow))
 +		return 0;
@@ -6336,10 +5780,10 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return 0;
 +
 +	sq_en = READ_ONCE(sqm->enabled) != 0;
-+	if (!sq_en)
-+		return 0;
 +	cap_id = READ_ONCE(flow->sqm_cap_id);
 +	cap_cookie = READ_ONCE(flow->sqm_cap_cookie);
++	if (!sq_en && !cap_id)
++		return 0;
 +	if (cap_id > 0 && cap_id <= NF_SQM_MAX_FLOW_CAPS) {
 +		const struct nf_sqm_flow_cap *c = &sqm->flow_caps[cap_id - 1];
 +
@@ -6352,39 +5796,55 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		}
 +	}
 +
-+	if (sq_en) {
-+		u8 mode = READ_ONCE(sqm->ds_bt_mode);
++	split_en = nf_sqm_split_active(sqm);
++	if (flow->ct) {
++		u32 raw_mark = READ_ONCE(flow->ct->mark);
 +
-+		q = nf_sqm_flow_queue(sqm, flow, &flags, &meta);
-+		if ((flags & NF_SQM_F_BT) &&
-+		    !(flags & (NF_SQM_F_PINNED | NF_SQM_F_EXEMPT))) {
-+			if (nf_sqm_ds_bt_plcr_active(sqm, mode) &&
-+			    READ_ONCE(sqm->ds_bt_rate_bytes_ps) > 0)
-+				ds_act = NF_SQM_DS_POLICE;
-+			else if (mode == NF_SQM_DS_SOFTWARE)
-+				ds_act = NF_SQM_DS_SOFTWARE;
-+		} else if (((meta & NF_SQM_FIN_BULK) || q == 6) &&
-+			   !(flags & NF_SQM_F_EXEMPT) &&
-+			   nf_sqm_ds_bulk_plcr_active(sqm, mode) &&
-+			   READ_ONCE(sqm->ds_bulk_rate_bytes_ps) > 0) {
-+			ds_act = NF_SQM_DS_BULK_POLICE;
++		if (raw_mark != NF_SQM_MARK_L7_DROP &&
++		    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta)) {
++			mark_ok = true;
++			mark_explicit = nf_sqm_mark_is_explicit(raw_mark, flags);
 +		}
++	}
++	if (sq_en &&
++	    (READ_ONCE(sqm->wash_dscp_up) || READ_ONCE(sqm->wash_dscp_down)) &&
++	    (!mark_ok ||
++	     (!(meta & NF_SQM_FIN_ECT) && !(flags & NF_SQM_F_EXEMPT))))
++		wash_bits |= BIT(21);
 +
-+		if (!(meta & NF_SQM_FIN_ECT) && !(flags & NF_SQM_F_EXEMPT)) {
-+			if (READ_ONCE(sqm->wash_dscp_up))
-+				wash_bits |= BIT(22);
-+			if (READ_ONCE(sqm->wash_dscp_down))
-+				wash_bits |= BIT(23);
++	if (split_en) {
++		wash_bits |= BIT(22);
++		if (mark_explicit) {
++			wash_bits |= BIT(23);
++			if (!(flags & NF_SQM_F_EXEMPT)) {
++				u8 ds_mode = READ_ONCE(sqm->ds_bt_mode);
++				bool is_bt = ((flags & NF_SQM_F_BT) != 0U ||
++					      q == 7U);
++				bool is_bulk = !is_bt &&
++					       (((meta & NF_SQM_FIN_BULK) != 0U) ||
++						q == 6U);
++
++				if (ds_mode == NF_SQM_DS_SOFTWARE && is_bt)
++					ds_act = 3U;
++				else if (is_bt &&
++					 nf_sqm_ds_bt_plcr_active(sqm, ds_mode) &&
++					 READ_ONCE(sqm->ds_bt_rate_bytes_ps) > 0)
++					ds_act = 1U;
++				else if (is_bulk &&
++					 nf_sqm_ds_bulk_plcr_active(sqm, ds_mode) &&
++					 READ_ONCE(sqm->ds_bulk_rate_bytes_ps) > 0)
++					ds_act = 2U;
++			}
++		} else {
++			q = 0U;
 +		}
++	} else {
++		q = 0U;
 +	}
 +	gen = READ_ONCE(sqm->policy_gen) & 0x3fU;
 +
-+	return BIT(31) | (gen << 25) | wash_bits |
-+	       (sq_en && READ_ONCE(flow->sqm_ack_demote) ? BIT(21) : 0) |
-+	       cap_bits |
-+	       ((u32)(ds_act & 0x3U) << 4) |
-+	       (sq_en && READ_ONCE(flow->sqm_hw_probe) ? BIT(3) : 0) |
-+	       (q & 7U);
++	return BIT(31) | (gen << 25) | wash_bits | cap_bits |
++	       (((u32)(ds_act & 0x3U)) << 4) | (q & 7U);
 +}
 +
 +bool nf_flow_sqm_should_teardown(struct net *net, struct flow_offload *flow)
@@ -6461,11 +5921,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (mac_slot == 0 || mac_slot > NF_SQM_MAX_MACS)
 +		return false;
 +
-+	if (flow->ct && READ_ONCE(flow->ct->mark) == NF_SQM_MARK_L7_DROP)
-+		return true;
 +	{
 +		u8 tag_ms = 0, tag_cat = 0, ev_code = 0;
 +		u16 tag_mg = 0, tag_app = 0;
++		bool is_udp443 = nf_sqm_ct_is_udp443(flow->ct);
++		bool was_dropped = flow->ct &&
++				   READ_ONCE(flow->ct->mark) == NF_SQM_MARK_L7_DROP;
 +
 +		if (flow->ct) {
 +			nf_sqm_ct_tag_load(sqm, flow->ct, &tag_ms, &tag_mg,
@@ -6480,9 +5941,9 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +						 READ_ONCE(flow->sqm_mac_gen))) {
 +			mac_pol = nf_sqm_mac_eval_l7_locked(
 +				sqm, sqm->macs_pool[mac_slot - 1U].mac,
-+				tag_cat, tag_app, NULL, NULL, NULL,
++				tag_cat, tag_app, is_udp443, NULL, NULL, NULL,
 +				&ev_code, NULL, NULL);
-+			if (mac_pol == NF_SQM_MAC_POL_BLOCK &&
++			if (mac_pol == NF_SQM_MAC_POL_BLOCK && !was_dropped &&
 +			    (tag_cat || tag_app || ev_code))
 +				nf_sqm_audit_push_locked(
 +					sqm, sqm->macs_pool[mac_slot - 1U].mac,
@@ -6494,10 +5955,13 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		}
 +		spin_unlock_bh(&sqm->lock);
 +		if (mac_pol == NF_SQM_MAC_POL_BLOCK) {
-+			if (flow->ct && (tag_cat || tag_app || ev_code))
++			if (flow->ct && !was_dropped &&
++			    (tag_cat || tag_app || ev_code))
 +				WRITE_ONCE(flow->ct->mark, NF_SQM_MARK_L7_DROP);
 +			return true;
 +		}
++		if (was_dropped)
++			WRITE_ONCE(flow->ct->mark, 0U);
 +	}
 +	return false;
 +}
@@ -6506,7 +5970,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +{
 +	struct nf_sqm_net *sqm;
 +	u8 q = 4, flags = 0, mac_slot, mac_pol = NF_SQM_MAC_POL_NONE;
-+	u8 applied_pol;
++	u8 applied_pol, l7_q = 1U;
 +	u16 meta = 0, keep_ect;
 +	u32 cur_tok, want_tok;
 +
@@ -6520,7 +5984,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	mac_slot = READ_ONCE(flow->sqm_mac_slot);
 +	if (mac_slot > 0 && mac_slot <= NF_SQM_MAX_MACS &&
 +	    READ_ONCE(sqm->mac_rules_count) > 0) {
-+		u8 l7_q = 1U;
++		bool is_udp443 = nf_sqm_ct_is_udp443(flow->ct);
 +
 +		spin_lock_bh(&sqm->lock);
 +		if (nf_sqm_mac_slot_valid_locked(sqm, mac_slot,
@@ -6528,7 +5992,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			mac_pol = nf_sqm_mac_eval_l7_locked(
 +				sqm, sqm->macs_pool[mac_slot - 1U].mac,
 +				READ_ONCE(flow->sqm_cat_id),
-+				READ_ONCE(flow->sqm_app_id),
++				READ_ONCE(flow->sqm_app_id), is_udp443,
 +				NULL, NULL, &l7_q, NULL, NULL, NULL);
 +		} else {
 +			WRITE_ONCE(flow->sqm_mac_slot, 0);
@@ -6537,18 +6001,6 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		spin_unlock_bh(&sqm->lock);
 +		if (mac_pol == NF_SQM_MAC_POL_BLOCK)
 +			return READ_ONCE(flow->hw_mask) != 0;
-+		if (mac_pol == NF_SQM_MAC_POL_QUEUE && flow->ct) {
-+			u8 cq = nf_sqm_flow_queue(sqm, flow, &flags, &meta);
-+
-+			if (cq != (l7_q & 7U)) {
-+				WRITE_ONCE(flow->ct->mark,
-+					   nf_sqm_encode_final_mark(
-+						   l7_q & 7U,
-+						   NF_SQM_F_EXEMPT | NF_SQM_F_PINNED | NF_SQM_F_FAST,
-+						   (meta & NF_SQM_FIN_ECT) | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED)));
-+				nf_sqm_flow_update_bound_queue(sqm, flow, l7_q & 7U);
-+			}
-+		}
 +	}
 +
 +	nf_sqm_flow_sync_cap(net, sqm, flow);
@@ -6562,6 +6014,26 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	keep_ect = meta & NF_SQM_FIN_ECT;
 +	applied_pol = READ_ONCE(flow->sqm_mac_pol_applied);
 +
++	if (flow->ct && mac_pol == NF_SQM_MAC_POL_QUEUE) {
++		u8 tq = l7_q & 7U;
++
++		if (applied_pol != NF_SQM_MAC_POL_QUEUE) {
++			if (applied_pol == NF_SQM_MAC_POL_NONE)
++				WRITE_ONCE(flow->sqm_pre_pol_mark,
++					   READ_ONCE(flow->ct->mark));
++			WRITE_ONCE(flow->sqm_mac_pol_applied, NF_SQM_MAC_POL_QUEUE);
++		}
++		if (q != tq || !(flags & NF_SQM_F_PINNED) ||
++		    !(flags & NF_SQM_F_EXEMPT)) {
++			WRITE_ONCE(flow->ct->mark,
++				   nf_sqm_encode_final_mark(
++					   tq, NF_SQM_F_EXEMPT | NF_SQM_F_PINNED | NF_SQM_F_FAST,
++					   keep_ect | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED)));
++			nf_sqm_flow_update_bound_queue(sqm, flow, tq);
++			nf_sqm_flow_release_probe(sqm, flow);
++		}
++		goto check_token;
++	}
 +	if (flow->ct && mac_pol == NF_SQM_MAC_POL_VIP) {
 +		if (applied_pol != NF_SQM_MAC_POL_VIP) {
 +			if (applied_pol == NF_SQM_MAC_POL_NONE)
@@ -6607,98 +6079,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		    nf_sqm_decode_mark(prev_mark, &rq, &rf, &rp, &rm)) {
 +			WRITE_ONCE(flow->ct->mark, prev_mark);
 +		} else {
-+			rq = nf_sqm_web_queue_ct(flow->ct);
++			rq = 4U;
 +			WRITE_ONCE(flow->ct->mark,
-+				   nf_sqm_encode_final_mark(
-+					   rq, 0, keep_ect | NF_SQM_M_CANDIDATE));
++				   nf_sqm_encode_final_mark(rq, 0U, keep_ect));
 +		}
 +		nf_sqm_flow_update_bound_queue(sqm, flow, rq);
 +		goto check_token;
-+	}
-+
-+	if (flow->ct && !(flags & NF_SQM_F_PINNED) &&
-+	    mac_pol == NF_SQM_MAC_POL_NONE) {
-+		bool orig_is_wan = nf_sqm_tuple_egress_is_wan(
-+			net, sqm, flow, FLOW_OFFLOAD_DIR_ORIGINAL);
-+		struct nf_sqm_addr lan_ip, peer_ip;
-+		u16 lan_port = 0, peer_port = 0;
-+		u8 family = 0, l4proto = 0;
-+		unsigned long now __maybe_unused = jiffies;
-+
-+		nf_sqm_extract_endpoints_ct(flow->ct, orig_is_wan, &family,
-+					    &lan_ip, &lan_port,
-+					    &peer_ip, &peer_port, &l4proto);
-+
-+		spin_lock_bh(&sqm->lock);
-+		if (nf_sqm_is_whitelisted_locked(sqm, family, &lan_ip)) {
-+			if (!(flags & NF_SQM_F_EXEMPT)) {
-+				u8 wq = nf_sqm_web_queue_ct(flow->ct);
-+
-+				spin_unlock_bh(&sqm->lock);
-+				WRITE_ONCE(flow->ct->mark,
-+					   nf_sqm_encode_final_mark(
-+						   wq, NF_SQM_F_EXEMPT | NF_SQM_F_FAST,
-+						   keep_ect | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED)));
-+				nf_sqm_flow_update_bound_queue(sqm, flow, wq);
-+				nf_sqm_flow_release_probe(sqm, flow);
-+				goto check_token;
-+			}
-+		} else if (flags & NF_SQM_F_BT) {
-+			u32 tok_gen = (cur_tok >> 25) & 0x3fU;
-+			struct nf_sqm_client_entry *ce =
-+				nf_sqm_client_get_locked(sqm, family, &lan_ip,
-+							 false, now);
-+			bool unlearned =
-+				(sqm->global_unlearn_gen &&
-+				 ((sqm->global_unlearn_gen & 0x3fU) != tok_gen) &&
-+				 (!ce || !time_before(now, ce->p2p_until))) ||
-+				(ce && ce->unlearned_gen &&
-+				 ((ce->unlearned_gen & 0x3fU) != tok_gen) &&
-+				 !time_before(now, ce->p2p_until));
-+
-+			if (unlearned &&
-+			    !nf_sqm_port_lookup_locked(sqm, family, &lan_ip,
-+						       lan_port, now)) {
-+				u8 rq = nf_sqm_web_queue_ct(flow->ct);
-+
-+				spin_unlock_bh(&sqm->lock);
-+				WRITE_ONCE(flow->ct->mark,
-+					   nf_sqm_encode_final_mark(
-+						   rq, 0, keep_ect | NF_SQM_M_CANDIDATE));
-+				nf_sqm_flow_update_bound_queue(sqm, flow, rq);
-+				goto check_token;
-+			}
-+		} else if (meta & NF_SQM_M_CANDIDATE) {
-+			bool demote = false;
-+
-+			if (nf_sqm_port_lookup_locked(sqm, family, &lan_ip,
-+						      lan_port, now)) {
-+				demote = true;
-+			} else {
-+				struct nf_sqm_client_entry *ce =
-+					nf_sqm_client_get_locked(sqm, family,
-+								 &lan_ip, false,
-+								 now);
-+				if (ce && time_before(now, ce->p2p_until))
-+					demote = true;
-+			}
-+			if (demote) {
-+				spin_unlock_bh(&sqm->lock);
-+				WRITE_ONCE(flow->sqm_cat_id, NF_SQM_CAT_P2P);
-+				if (!READ_ONCE(flow->sqm_app_id))
-+					WRITE_ONCE(flow->sqm_app_id,
-+						   NF_SQM_APP_BT_TCP);
-+				WRITE_ONCE(flow->ct->mark,
-+					   nf_sqm_encode_final_mark(
-+						   7, NF_SQM_F_BT,
-+						   keep_ect | NF_SQM_TAG_BITS(NF_SQM_TAG_LEARNED)));
-+				atomic64_inc(&sqm->demotions_retroactive);
-+				nf_sqm_flow_update_bound_queue(sqm, flow, 7);
-+				nf_sqm_flow_release_probe(sqm, flow);
-+				goto check_token;
-+			}
-+		}
-+		spin_unlock_bh(&sqm->lock);
 +	}
 +
 +check_token:
@@ -6730,26 +6116,28 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				    sqm, mac_slot, READ_ONCE(flow->sqm_mac_gen)))
 +				pol = nf_sqm_mac_eval_policy_locked(
 +					sqm, sqm->macs_pool[mac_slot - 1U].mac,
-+					NULL, NULL);
++					NULL, NULL, NULL);
 +			spin_unlock_bh(&sqm->lock);
 +			if (pol == NF_SQM_MAC_POL_BLOCK)
 +				return false;
 +		}
 +	}
 +
-+	if (!READ_ONCE(sqm->enabled))
-+		return true;
++	if (nf_sqm_split_active(sqm) &&
++	    READ_ONCE(sqm->ds_bt_mode) == NF_SQM_DS_SOFTWARE && flow->ct) {
++		u32 raw_mark = READ_ONCE(flow->ct->mark);
++		u8 q = 0, pkts = 0;
++		u16 meta = 0;
 +
-+	if (READ_ONCE(sqm->ds_bt_mode) != NF_SQM_DS_SOFTWARE)
-+		return true;
++		if (raw_mark != NF_SQM_MARK_L7_DROP &&
++		    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta) &&
++		    nf_sqm_mark_is_explicit(raw_mark, flags) &&
++		    !(flags & NF_SQM_F_EXEMPT) &&
++		    ((flags & NF_SQM_F_BT) || q == 7U))
++			return nf_sqm_tuple_egress_is_wan(net, sqm, flow, dir);
++	}
 +
-+	nf_sqm_flow_queue(sqm, flow, &flags, NULL);
-+	if (!(flags & NF_SQM_F_BT) ||
-+	    (flags & (NF_SQM_F_PINNED | NF_SQM_F_EXEMPT)))
-+		return true;
-+
-+	/* Keep upstream in hardware q7; force downstream BT to software path. */
-+	return nf_sqm_tuple_egress_is_wan(net, sqm, flow, dir);
++	return true;
 +}
 +
 +int nf_flow_sqm_rule_actions(struct net *net, const struct flow_offload *flow,
@@ -6758,8 +6146,9 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +{
 +	struct nf_sqm_net *sqm;
 +	struct flow_action_entry *act;
-+	bool sq_en, egress_wan, want_wash, cap_policed = false;
-+	u8 q = 0, hw_q = 0, flags = 0;
++	bool sq_en, split_en, egress_wan, want_wash;
++	bool mark_ok = false, mark_explicit = false, cap_policed = false;
++	u8 q = 0, flags = 0, pkts = 0;
 +	u16 meta = 0, cap_id, cap_cookie;
 +
 +	if (unlikely(!net || !flow || !flow_rule || !flow_rule->rule ||
@@ -6770,31 +6159,74 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return 0;
 +
 +	sq_en = READ_ONCE(sqm->enabled) != 0;
-+	if (!sq_en)
-+		return 0;
++	split_en = nf_sqm_split_active(sqm);
 +	cap_id = READ_ONCE(flow->sqm_cap_id);
 +	cap_cookie = READ_ONCE(flow->sqm_cap_cookie);
-+
 +	egress_wan = nf_sqm_tuple_egress_is_wan(net, sqm, flow, dir);
++	want_wash = sq_en && (egress_wan ? READ_ONCE(sqm->wash_dscp_up) :
++					   READ_ONCE(sqm->wash_dscp_down));
++	if (!split_en && !cap_id && !want_wash)
++		return 0;
 +
-+	if (sq_en) {
-+		q = nf_sqm_flow_queue(sqm, flow, &flags, &meta);
-+		hw_q = q & 7U;
++	if (flow->ct) {
++		u32 raw_mark = READ_ONCE(flow->ct->mark);
 +
-+		if (egress_wan && READ_ONCE(flow->sqm_ack_demote) &&
-+		    hw_q >= 2 && hw_q <= 5 &&
-+		    !(flags & (NF_SQM_F_PINNED | NF_SQM_F_EXEMPT)))
-+			hw_q = 6;
++		if (raw_mark != NF_SQM_MARK_L7_DROP &&
++		    nf_sqm_decode_mark(raw_mark, &q, &flags, &pkts, &meta)) {
++			mark_ok = true;
++			mark_explicit = nf_sqm_mark_is_explicit(raw_mark, flags);
++		}
++	}
 +
-+		if (flow_rule->rule->action.num_entries >= NF_SQM_RULE_ACT_LIMIT)
++	/*
++	 * Emit FLOW_ACTION_PRIORITY strictly when SQM is active AND OAF rules
++	 * are loaded (split_en) AND the flow matched an explicit OAF/MAC/DSCP
++	 * rule. Unmatched flows omit FLOW_ACTION_PRIORITY so fnoffload hashes
++	 * them across the isoweight default_qmask pool.
++	 */
++	if (split_en && mark_explicit) {
++		if (flow_rule->rule->action.num_entries >=
++		    NF_SQM_RULE_ACT_LIMIT)
 +			return -E2BIG;
-+
 +		act = &flow_rule->rule->action.entries[
 +			flow_rule->rule->action.num_entries++];
 +		memset(act, 0, sizeof(*act));
 +		act->id = FLOW_ACTION_PRIORITY;
 +		act->hw_stats = FLOW_ACTION_HW_STATS_ANY;
-+		act->priority = hw_q;
++		act->priority = q & 7U;
++	}
++
++	/*
++	 * Native NPU hardware DSCP wash (zeroing full 8-bit ToS/TC via
++	 * FLOW_ACTION_MANGLE -> NPPT fast[22]). Skip ECN-capable and
++	 * whitelisted flows so ECN markings are never clobbered.
++	 */
++	if (want_wash &&
++	    (!mark_ok ||
++	     (!(meta & NF_SQM_FIN_ECT) && !(flags & NF_SQM_F_EXEMPT)))) {
++		u8 l3proto = flow->tuplehash[dir].tuple.l3proto;
++
++		if (l3proto == NFPROTO_IPV4 || l3proto == NFPROTO_IPV6) {
++			if (flow_rule->rule->action.num_entries >=
++			    NF_SQM_RULE_ACT_LIMIT)
++				return -E2BIG;
++			act = &flow_rule->rule->action.entries[
++				flow_rule->rule->action.num_entries++];
++			memset(act, 0, sizeof(*act));
++			act->id = FLOW_ACTION_MANGLE;
++			act->hw_stats = FLOW_ACTION_HW_STATS_ANY;
++			if (l3proto == NFPROTO_IPV4) {
++				act->mangle.htype = FLOW_ACT_MANGLE_HDR_TYPE_IP4;
++				act->mangle.offset = 0;
++				act->mangle.mask = ~htonl(0x00ff0000U);
++				act->mangle.val = 0U;
++			} else {
++				act->mangle.htype = FLOW_ACT_MANGLE_HDR_TYPE_IP6;
++				act->mangle.offset = 0;
++				act->mangle.mask = ~htonl(0x0ff00000U);
++				act->mangle.val = 0U;
++			}
++		}
 +	}
 +
 +	if (cap_id > 0 && cap_id <= NF_SQM_MAX_FLOW_CAPS) {
@@ -6817,7 +6249,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +					    32768ULL, 4194304ULL);
 +			u32 dir_bit = egress_wan ? 0U : 1U;
 +
-+			if (flow_rule->rule->action.num_entries >= NF_SQM_RULE_ACT_LIMIT)
++			if (flow_rule->rule->action.num_entries >=
++			    NF_SQM_RULE_ACT_LIMIT)
 +				return -E2BIG;
 +			act = &flow_rule->rule->action.entries[
 +				flow_rule->rule->action.num_entries++];
@@ -6834,59 +6267,48 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		}
 +	}
 +
-+	if (sq_en && !cap_policed && !egress_wan && !(flags & NF_SQM_F_EXEMPT)) {
-+		u8 mode = READ_ONCE(sqm->ds_bt_mode);
-+		u64 rate = 0;
++	/*
++	 * Pure OAF-driven shared downstream PLCR-4K policing for explicit Q7
++	 * (@bt/@q7) and Q6 (@bulk/@q6) flows when queue splitting is active.
++	 */
++	if (!cap_policed && split_en && mark_explicit && !egress_wan &&
++	    !(flags & NF_SQM_F_EXEMPT)) {
++		u8 ds_mode = READ_ONCE(sqm->ds_bt_mode);
++		u64 ds_rate = 0;
 +		u32 bucket_id = 0;
++		bool is_bt = ((flags & NF_SQM_F_BT) != 0U || q == 7U);
++		bool is_bulk = !is_bt &&
++			       (((meta & NF_SQM_FIN_BULK) != 0U) || q == 6U);
 +
-+		if ((flags & NF_SQM_F_BT) && !(flags & NF_SQM_F_PINNED) &&
-+		    nf_sqm_ds_bt_plcr_active(sqm, mode)) {
-+			rate = READ_ONCE(sqm->ds_bt_rate_bytes_ps);
++		if (is_bt && nf_sqm_ds_bt_plcr_active(sqm, ds_mode)) {
++			ds_rate = READ_ONCE(sqm->ds_bt_rate_bytes_ps);
 +			bucket_id = 1U;
-+		} else if (((meta & NF_SQM_FIN_BULK) || q == 6) &&
-+			   !(flags & NF_SQM_F_BT) &&
-+			   nf_sqm_ds_bulk_plcr_active(sqm, mode)) {
-+			rate = READ_ONCE(sqm->ds_bulk_rate_bytes_ps);
++		} else if (is_bulk &&
++			   nf_sqm_ds_bulk_plcr_active(sqm, ds_mode)) {
++			ds_rate = READ_ONCE(sqm->ds_bulk_rate_bytes_ps);
 +			bucket_id = 2U;
 +		}
 +
-+		if (rate > 0 && bucket_id > 0) {
-+			u64 burst = clamp_t(u64, rate >> 4, 32768ULL, 4194304ULL);
-+			u32 gen = READ_ONCE(sqm->plcr_gen) & 0x3fffU;
++		if (ds_rate > 0 && bucket_id) {
++			u64 burst = clamp_t(u64, ds_rate >> 4,
++					    32768ULL, 4194304ULL);
++			u32 pgen = READ_ONCE(sqm->plcr_gen) & 0x3fffU;
 +
-+			if (flow_rule->rule->action.num_entries >= NF_SQM_RULE_ACT_LIMIT)
++			if (flow_rule->rule->action.num_entries >=
++			    NF_SQM_RULE_ACT_LIMIT)
 +				return -E2BIG;
 +			act = &flow_rule->rule->action.entries[
 +				flow_rule->rule->action.num_entries++];
 +			memset(act, 0, sizeof(*act));
 +			act->id = FLOW_ACTION_POLICE;
 +			act->hw_stats = FLOW_ACTION_HW_STATS_ANY;
-+			act->hw_index = 0x53510000U | (gen << 2) | bucket_id;
-+			act->police.rate_bytes_ps = rate;
++			act->hw_index = 0x53510000U | (pgen << 2) |
++					(bucket_id & 0x3U);
++			act->police.rate_bytes_ps = ds_rate;
 +			act->police.burst = (u32)burst;
 +			act->police.exceed.act_id = FLOW_ACTION_DROP;
 +			act->police.notexceed.act_id = FLOW_ACTION_PIPE;
 +		}
-+	}
-+
-+	want_wash = sq_en && (egress_wan ? READ_ONCE(sqm->wash_dscp_up) :
-+					   READ_ONCE(sqm->wash_dscp_down));
-+	if (want_wash && !(meta & NF_SQM_FIN_ECT) && !(flags & NF_SQM_F_EXEMPT)) {
-+		bool is_v6 = (flow->tuplehash[dir].tuple.l3proto == AF_INET6);
-+		u32 tc_field = is_v6 ? 0x0ff00000U : 0x00ff0000U;
-+
-+		if (flow_rule->rule->action.num_entries >= NF_SQM_RULE_ACT_LIMIT)
-+			return -E2BIG;
-+		act = &flow_rule->rule->action.entries[
-+			flow_rule->rule->action.num_entries++];
-+		memset(act, 0, sizeof(*act));
-+		act->id = FLOW_ACTION_MANGLE;
-+		act->hw_stats = FLOW_ACTION_HW_STATS_ANY;
-+		act->mangle.htype = is_v6 ? FLOW_ACT_MANGLE_HDR_TYPE_IP6 :
-+					    FLOW_ACT_MANGLE_HDR_TYPE_IP4;
-+		act->mangle.offset = 0;
-+		act->mangle.mask = (__force u32)~htonl(tc_field);
-+		act->mangle.val = 0;
 +	}
 +
 +	return 0;
@@ -6969,8 +6391,10 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	*custom = 0;
 +	*cat_id = 0;
 +	*app_id = 0;
-+	if (!s || s[0] != '@')
++	if (!s || !*s)
 +		return 0;
++	if (s[0] != '@')
++		return -EINVAL;
 +	if (strlen(s + 1) >= sizeof(buf))
 +		return -EINVAL;
 +	strscpy(buf, s + 1, sizeof(buf));
@@ -7362,6 +6786,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return -EINVAL;
 +	arg = arg ? strim(arg) : "";
 +	if (!strcmp(sub, "clear")) {
++		if (sqm->oaf_stage) {
++			memset(sqm->oaf_stage->sigs, 0, sizeof(sqm->oaf_stage->sigs));
++			sqm->oaf_stage->sigs_count = 0;
++			sqm->oaf_stage->custom_sigs_count = 0;
++			return 0;
++		}
 +		spin_lock_bh(&sqm->lock);
 +		nf_sqm_sigs_clear_locked(sqm);
 +		spin_unlock_bh(&sqm->lock);
@@ -7383,12 +6813,17 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		if (!*arg)
 +			break;
 +		tok = strsep(&arg, " \t");
-+		if (tok[0] == '@')
++		if (tok[0] == '@') {
++			if (meta_s)
++				return -EINVAL;
 +			meta_s = tok;
-+		else if (!req_s)
++		} else if (!req_s) {
 +			req_s = tok;
-+		else if (!host_s)
++		} else if (!host_s) {
 +			host_s = tok;
++		} else {
++			return -EINVAL;
++		}
 +	}
 +	if (!name || !*name || !proto_s || !sp_s || !dp_s ||
 +	    !dict_s || !tgt_s)
@@ -7415,6 +6850,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (req_s && *req_s && strcmp(req_s, "-")) {
 +		unsigned int k, w = 0;
 +
++		if (req_s[0] == '@')
++			return -EINVAL;
 +		for (k = 0; req_s[k] && w < sizeof(ent.req) - 1; k++) {
 +			u8 c = (u8)req_s[k];
 +
@@ -7428,12 +6865,14 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		ent.req_len = (u8)w;
 +	}
 +	if (host_s && *host_s && strcmp(host_s, "-")) {
-+		unsigned int k, w = 0, non_wild = 0;
++		unsigned int k, w = 0, non_wild_non_dot = 0;
 +
 +		if (host_s[0] == '*' && host_s[1] == '.')
 +			host_s += 2;
 +		else if (host_s[0] == '.')
 +			host_s++;
++		if (!*host_s || host_s[0] == '.')
++			return -EINVAL;
 +		for (k = 0; host_s[k] && w < sizeof(ent.host) - 1; k++) {
 +			u8 c = (u8)tolower((u8)host_s[k]);
 +
@@ -7442,16 +6881,22 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +					ent.host[w++] = '*';
 +				continue;
 +			}
++			if (c == '.') {
++				if (w > 0 && ent.host[w - 1] == '.')
++					return -EINVAL;
++				ent.host[w++] = '.';
++				continue;
++			}
 +			if (!((c >= 'a' && c <= 'z') ||
 +			      (c >= '0' && c <= '9') ||
-+			      c == '.' || c == '-' || c == '_'))
++			      c == '-' || c == '_'))
 +				return -EINVAL;
 +			ent.host[w++] = (char)c;
-+			non_wild++;
++			non_wild_non_dot++;
 +		}
-+		while (w > 0 && ent.host[w - 1] == '.')
-+			w--;
-+		if (non_wild < 2 || w < 2)
++		if (w > 0 && ent.host[w - 1] == '.')
++			return -EINVAL;
++		if (non_wild_non_dot < 2 || w < 2)
 +			return -EINVAL;
 +		ent.host[w] = '\0';
 +		ent.host_len = (u8)w;
@@ -7463,6 +6908,28 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	    !ent.req_len && !ent.host_len)
 +		return -EINVAL;
 +	ent.used = 1;
++
++	if (sqm->oaf_stage) {
++		struct nf_sqm_oaf_stage *st = sqm->oaf_stage;
++
++		for (i = 0; i < st->sigs_count; i++) {
++			if (st->sigs[i].used &&
++			    !strcmp(st->sigs[i].name, ent.name)) {
++				if (st->sigs[i].custom && !ent.custom)
++					return 0;
++				if (!st->sigs[i].custom && ent.custom)
++					st->custom_sigs_count++;
++				st->sigs[i] = ent;
++				return 0;
++			}
++		}
++		if (st->sigs_count >= NF_SQM_MAX_SIGS)
++			return -ENOSPC;
++		if (ent.custom)
++			st->custom_sigs_count++;
++		st->sigs[st->sigs_count++] = ent;
++		return 0;
++	}
 +
 +	spin_lock_bh(&sqm->lock);
 +	for (i = 0; i < sqm->sigs_count; i++) {
@@ -7481,7 +6948,9 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			nf_sqm_sig_unlink_locked(&sqm->sigs[i]);
 +			sqm->sigs[i] = ent;
 +			nf_sqm_sig_link_locked(sqm, &sqm->sigs[i]);
-+			if (old_dport && old_dport != ent.dport_min)
++			if (old_dport &&
++			    (!sqm->sigs[i].in_dport_ht ||
++			     old_dport != sqm->sigs[i].dport_min))
 +				nf_sqm_refresh_port_fast_locked(sqm, old_dport);
 +			nf_sqm_recompute_udp_sig_bytes_locked(sqm);
 +			memset(sqm->ep_cache, 0, sizeof(sqm->ep_cache));
@@ -7603,6 +7072,271 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +}
 +#endif /* CONFIG_NF_FLOW_TABLE_PROCFS */
 +
++enum nf_sqm_cfg_bit {
++	NF_SQM_CFG_WAN_DEV,
++	NF_SQM_CFG_TZ_OFFSET,
++	NF_SQM_CFG_ENABLED,
++	NF_SQM_CFG_SENSITIVITY,
++	NF_SQM_CFG_OBS_PKTS,
++	NF_SQM_CFG_FANOUT,
++	NF_SQM_CFG_DS_BT_MODE,
++	NF_SQM_CFG_BW_UP,
++	NF_SQM_CFG_BW_DOWN,
++	NF_SQM_CFG_DS_BT_RATE,
++	NF_SQM_CFG_DS_BULK_RATE,
++	NF_SQM_CFG_ELEPHANT,
++	NF_SQM_CFG_PORT_TTL,
++	NF_SQM_CFG_P2P_TTL,
++	NF_SQM_CFG_TRUST_DSCP,
++	NF_SQM_CFG_WASH_UP,
++	NF_SQM_CFG_WASH_DOWN,
++	NF_SQM_CFG_UDP_GAME_PPS,
++	NF_SQM_CFG_ACK_RATIO,
++};
++
++struct nf_sqm_cfg_stage {
++	u32 mask;
++	char wan_ifname[IFNAMSIZ];
++	s32 tz_offset_min;
++	u8 enabled;
++	u8 sensitivity;
++	u8 ds_bt_mode;
++	u8 trust_dscp;
++	u8 wash_dscp_up;
++	u8 wash_dscp_down;
++	u32 obs_pkts;
++	u32 fanout_thresh;
++	u32 port_ttl_sec;
++	u32 p2p_ttl_sec;
++	u32 udp_game_max_pps;
++	u32 ack_demote_ratio;
++	u64 bw_up_bytes_ps;
++	u64 bw_down_bytes_ps;
++	u64 ds_bt_rate_bytes_ps;
++	u64 ds_bulk_rate_bytes_ps;
++	u64 elephant_bytes;
++};
++
++static noinline int nf_sqm_cmd_config(struct net *net, struct nf_sqm_net *sqm,
++				      char *arg, bool *need_kick)
++{
++	struct nf_sqm_cfg_stage st = {};
++	char *tok;
++	bool bump_policy = false, bump_plcr = false, enable_acct = false;
++
++	/* Phase 1: parse & validate all tokens locklessly before mutating sqm */
++	while ((tok = strsep(&arg, " \t")) != NULL) {
++		char *eq;
++		unsigned long long v;
++
++		if (!*tok)
++			continue;
++		eq = strchr(tok, '=');
++		if (!eq)
++			return -EINVAL;
++		*eq++ = '\0';
++
++		if (!strcmp(tok, "wan_dev")) {
++			const char *norm_wan;
++
++			if (!*eq || strlen(eq) >= IFNAMSIZ)
++				return -EINVAL;
++			norm_wan = !strcmp(eq, "auto") ? "" : eq;
++			strscpy(st.wan_ifname, norm_wan, sizeof(st.wan_ifname));
++			st.mask |= BIT(NF_SQM_CFG_WAN_DEV);
++			continue;
++		}
++		if (!strcmp(tok, "tz_offset_min")) {
++			int tzm;
++
++			if (kstrtoint(eq, 10, &tzm) || tzm < -840 || tzm > 840)
++				return -EINVAL;
++			st.tz_offset_min = tzm;
++			st.mask |= BIT(NF_SQM_CFG_TZ_OFFSET);
++			continue;
++		}
++
++		if (kstrtoull(eq, 10, &v))
++			return -EINVAL;
++
++		if (!strcmp(tok, "enabled")) {
++			st.enabled = v ? 1 : 0;
++			st.mask |= BIT(NF_SQM_CFG_ENABLED);
++		} else if (!strcmp(tok, "sensitivity")) {
++			if (v > 2)
++				return -EINVAL;
++			st.sensitivity = (u8)v;
++			st.mask |= BIT(NF_SQM_CFG_SENSITIVITY);
++			st.mask &= ~(BIT(NF_SQM_CFG_FANOUT) |
++				     BIT(NF_SQM_CFG_ELEPHANT) |
++				     BIT(NF_SQM_CFG_P2P_TTL));
++		} else if (!strcmp(tok, "obs_pkts")) {
++			st.obs_pkts = (u32)clamp_t(u64, v, 3ULL,
++						   (u64)NF_SQM_PKT_MAX);
++			st.mask |= BIT(NF_SQM_CFG_OBS_PKTS);
++		} else if (!strcmp(tok, "fanout_thresh")) {
++			st.fanout_thresh = (u32)clamp_t(u64, v, 8ULL,
++							(u64)NF_SQM_FANOUT_SLOTS);
++			st.mask |= BIT(NF_SQM_CFG_FANOUT);
++		} else if (!strcmp(tok, "ds_bt_mode")) {
++			if (v > 3)
++				return -EINVAL;
++			st.ds_bt_mode = (u8)v;
++			st.mask |= BIT(NF_SQM_CFG_DS_BT_MODE);
++		} else if (!strcmp(tok, "bw_up_kbps")) {
++			st.bw_up_bytes_ps = v ?
++				div_u64(clamp_t(u64, v, 64ULL, 10000000ULL) *
++					1000ULL, 8ULL) : 0ULL;
++			st.mask |= BIT(NF_SQM_CFG_BW_UP);
++		} else if (!strcmp(tok, "bw_down_kbps")) {
++			st.bw_down_bytes_ps = v ?
++				div_u64(clamp_t(u64, v, 64ULL, 10000000ULL) *
++					1000ULL, 8ULL) : 0ULL;
++			st.mask |= BIT(NF_SQM_CFG_BW_DOWN);
++		} else if (!strcmp(tok, "ds_bt_rate_kbps")) {
++			u64 kv = v ? clamp_t(u64, v, 64ULL, 2500000ULL) : 0ULL;
++
++			st.ds_bt_rate_bytes_ps = div_u64(kv * 1000ULL, 8ULL);
++			st.mask |= BIT(NF_SQM_CFG_DS_BT_RATE);
++		} else if (!strcmp(tok, "ds_bulk_rate_kbps")) {
++			u64 kv = v ? clamp_t(u64, v, 64ULL, 2500000ULL) : 0ULL;
++
++			st.ds_bulk_rate_bytes_ps = div_u64(kv * 1000ULL, 8ULL);
++			st.mask |= BIT(NF_SQM_CFG_DS_BULK_RATE);
++		} else if (!strcmp(tok, "elephant_mb")) {
++			st.elephant_bytes = clamp_t(u64, v, 2ULL, 1024ULL) << 20;
++			st.mask |= BIT(NF_SQM_CFG_ELEPHANT);
++		} else if (!strcmp(tok, "port_ttl")) {
++			st.port_ttl_sec = (u32)clamp_t(u64, v, 30ULL, 86400ULL);
++			st.mask |= BIT(NF_SQM_CFG_PORT_TTL);
++		} else if (!strcmp(tok, "p2p_ttl")) {
++			st.p2p_ttl_sec = (u32)clamp_t(u64, v, 30ULL, 86400ULL);
++			st.mask |= BIT(NF_SQM_CFG_P2P_TTL);
++		} else if (!strcmp(tok, "trust_dscp")) {
++			if (v > 2)
++				return -EINVAL;
++			st.trust_dscp = (u8)v;
++			st.mask |= BIT(NF_SQM_CFG_TRUST_DSCP);
++		} else if (!strcmp(tok, "wash_dscp_up")) {
++			st.wash_dscp_up = v ? 1 : 0;
++			st.mask |= BIT(NF_SQM_CFG_WASH_UP);
++		} else if (!strcmp(tok, "wash_dscp_down")) {
++			st.wash_dscp_down = v ? 1 : 0;
++			st.mask |= BIT(NF_SQM_CFG_WASH_DOWN);
++		} else if (!strcmp(tok, "udp_game_max_pps")) {
++			st.udp_game_max_pps = (u32)clamp_t(u64, v, 0ULL, 20000ULL);
++			st.mask |= BIT(NF_SQM_CFG_UDP_GAME_PPS);
++		} else if (!strcmp(tok, "ack_demote_ratio")) {
++			st.ack_demote_ratio = (u32)clamp_t(u64, v, 0ULL, 500ULL);
++			st.mask |= BIT(NF_SQM_CFG_ACK_RATIO);
++		} else {
++			return -EINVAL;
++		}
++	}
++
++	/* Phase 2: commit all validated fields atomically under sqm->lock */
++	spin_lock_bh(&sqm->lock);
++	if (st.mask & BIT(NF_SQM_CFG_WAN_DEV)) {
++		if (strcmp(sqm->wan_ifname, st.wan_ifname)) {
++			strscpy(sqm->wan_ifname, st.wan_ifname,
++				sizeof(sqm->wan_ifname));
++			sqm->wan_ifindex = 0;
++			sqm->wan_resolved_at = 0;
++			bump_policy = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_TZ_OFFSET)) {
++		if (sqm->tz_offset_min != st.tz_offset_min) {
++			sqm->tz_offset_min = st.tz_offset_min;
++			sqm->cached_clk_valid = false;
++			bump_policy = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_ENABLED)) {
++		if (sqm->enabled != st.enabled) {
++			sqm->enabled = st.enabled;
++			if (!st.enabled) {
++				WRITE_ONCE(sqm->hi_prio_busy, 0);
++				atomic64_set(&sqm->hi_window_pkts, 0);
++				atomic64_set(&sqm->hi_window_bytes, 0);
++				atomic64_set(&sqm->hi_rt_window_pkts, 0);
++			}
++			bump_policy = true;
++		}
++		if (st.enabled)
++			enable_acct = true;
++	}
++	if (st.mask & BIT(NF_SQM_CFG_SENSITIVITY))
++		nf_sqm_apply_sensitivity_locked(sqm, st.sensitivity);
++	if (st.mask & BIT(NF_SQM_CFG_OBS_PKTS))
++		sqm->obs_pkts = st.obs_pkts;
++	if (st.mask & BIT(NF_SQM_CFG_FANOUT))
++		sqm->fanout_thresh = st.fanout_thresh;
++	if (st.mask & BIT(NF_SQM_CFG_DS_BT_MODE)) {
++		if (sqm->ds_bt_mode != st.ds_bt_mode) {
++			sqm->ds_bt_mode = st.ds_bt_mode;
++			WRITE_ONCE(sqm->hi_prio_busy, 0);
++			sqm->hi_sample_jiffies = jiffies;
++			bump_policy = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_BW_UP))
++		sqm->bw_up_bytes_ps = st.bw_up_bytes_ps;
++	if (st.mask & BIT(NF_SQM_CFG_BW_DOWN))
++		sqm->bw_down_bytes_ps = st.bw_down_bytes_ps;
++	if (st.mask & BIT(NF_SQM_CFG_DS_BT_RATE)) {
++		if (sqm->ds_bt_rate_bytes_ps != st.ds_bt_rate_bytes_ps) {
++			sqm->ds_bt_rate_bytes_ps = st.ds_bt_rate_bytes_ps;
++			bump_policy = true;
++			bump_plcr = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_DS_BULK_RATE)) {
++		if (sqm->ds_bulk_rate_bytes_ps != st.ds_bulk_rate_bytes_ps) {
++			sqm->ds_bulk_rate_bytes_ps = st.ds_bulk_rate_bytes_ps;
++			bump_policy = true;
++			bump_plcr = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_ELEPHANT))
++		sqm->elephant_bytes = st.elephant_bytes;
++	if (st.mask & BIT(NF_SQM_CFG_PORT_TTL))
++		sqm->port_ttl_sec = st.port_ttl_sec;
++	if (st.mask & BIT(NF_SQM_CFG_P2P_TTL))
++		sqm->p2p_ttl_sec = st.p2p_ttl_sec;
++	if (st.mask & BIT(NF_SQM_CFG_TRUST_DSCP))
++		sqm->trust_dscp = st.trust_dscp;
++	if (st.mask & BIT(NF_SQM_CFG_WASH_UP)) {
++		if (sqm->wash_dscp_up != st.wash_dscp_up) {
++			sqm->wash_dscp_up = st.wash_dscp_up;
++			bump_policy = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_WASH_DOWN)) {
++		if (sqm->wash_dscp_down != st.wash_dscp_down) {
++			sqm->wash_dscp_down = st.wash_dscp_down;
++			bump_policy = true;
++		}
++	}
++	if (st.mask & BIT(NF_SQM_CFG_UDP_GAME_PPS))
++		sqm->udp_game_max_pps = st.udp_game_max_pps;
++	if (st.mask & BIT(NF_SQM_CFG_ACK_RATIO))
++		sqm->ack_demote_ratio = st.ack_demote_ratio;
++
++	if (bump_plcr) {
++		if (++sqm->plcr_gen == 0)
++			sqm->plcr_gen = 1;
++	}
++	if (bump_policy) {
++		nf_sqm_bump_policy_locked(sqm);
++		*need_kick = true;
++	}
++	spin_unlock_bh(&sqm->lock);
++	if (enable_acct)
++		nf_ct_set_acct(net, true);
++	return 0;
++}
++
 +static int nf_sqm_handle_cmd(struct net *net, struct nf_sqm_net *sqm,
 +			     char *line, bool *need_kick)
 +{
@@ -7638,178 +7372,73 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		return 0;
 +	}
 +
-+	if (!strcmp(cmd, "config")) {
-+		char *tok;
-+		bool bump_policy = false, bump_plcr = false, enable_acct = false;
++	if (!strcmp(cmd, "config"))
++		return nf_sqm_cmd_config(net, sqm, arg, need_kick);
 +
-+		spin_lock_bh(&sqm->lock);
-+		while ((tok = strsep(&arg, " \t")) != NULL) {
-+			char *eq;
-+			unsigned long long v;
++	if (!strcmp(cmd, "oaf")) {
++		char *sub = strsep(&arg, " \t");
 +
-+			if (!*tok)
-+				continue;
-+			eq = strchr(tok, '=');
-+			if (!eq) {
-+				spin_unlock_bh(&sqm->lock);
-+				return -EINVAL;
-+			}
-+			*eq++ = '\0';
-+
-+			if (!strcmp(tok, "wan_dev")) {
-+				const char *norm_wan;
-+
-+				if (!*eq || strlen(eq) >= IFNAMSIZ) {
-+					spin_unlock_bh(&sqm->lock);
-+					return -EINVAL;
-+				}
-+				norm_wan = !strcmp(eq, "auto") ? "" : eq;
-+				if (strcmp(sqm->wan_ifname, norm_wan)) {
-+					strscpy(sqm->wan_ifname, norm_wan,
-+						sizeof(sqm->wan_ifname));
-+					sqm->wan_ifindex = 0;
-+					sqm->wan_resolved_at = 0;
-+					bump_policy = true;
-+				}
-+				continue;
-+			}
-+			if (!strcmp(tok, "tz_offset_min")) {
-+				int tzm;
-+
-+				if (kstrtoint(eq, 10, &tzm) ||
-+				    tzm < -840 || tzm > 840) {
-+					spin_unlock_bh(&sqm->lock);
-+					return -EINVAL;
-+				}
-+				if (sqm->tz_offset_min != tzm) {
-+					sqm->tz_offset_min = tzm;
-+					sqm->cached_clk_valid = false;
-+					bump_policy = true;
-+				}
-+				continue;
-+			}
-+
-+			if (kstrtoull(eq, 10, &v)) {
-+				spin_unlock_bh(&sqm->lock);
-+				return -EINVAL;
-+			}
-+
-+			if (!strcmp(tok, "enabled")) {
-+				u8 nv = v ? 1 : 0;
-+
-+				if (sqm->enabled != nv) {
-+					sqm->enabled = nv;
-+					if (!nv) {
-+						WRITE_ONCE(sqm->hi_prio_busy, 0);
-+						atomic64_set(&sqm->hi_window_pkts, 0);
-+						atomic64_set(&sqm->hi_window_bytes, 0);
-+						atomic64_set(&sqm->hi_rt_window_pkts, 0);
-+					}
-+					bump_policy = true;
-+				}
-+				if (nv)
-+					enable_acct = true;
-+			} else if (!strcmp(tok, "sensitivity")) {
-+				if (v > 2) {
-+					spin_unlock_bh(&sqm->lock);
-+					return -EINVAL;
-+				}
-+				nf_sqm_apply_sensitivity_locked(sqm, (u8)v);
-+			} else if (!strcmp(tok, "obs_pkts")) {
-+				sqm->obs_pkts = (u32)clamp_t(u64, v, 3ULL,
-+							     (u64)NF_SQM_PKT_MAX);
-+			} else if (!strcmp(tok, "fanout_thresh")) {
-+				sqm->fanout_thresh = (u32)clamp_t(u64, v, 8ULL,
-+								  (u64)NF_SQM_FANOUT_SLOTS);
-+			} else if (!strcmp(tok, "ds_bt_mode")) {
-+				if (v > 3) {
-+					spin_unlock_bh(&sqm->lock);
-+					return -EINVAL;
-+				}
-+				if (sqm->ds_bt_mode != (u8)v) {
-+					sqm->ds_bt_mode = (u8)v;
-+					WRITE_ONCE(sqm->hi_prio_busy, 0);
-+					sqm->hi_sample_jiffies = jiffies;
-+					bump_policy = true;
-+				}
-+			} else if (!strcmp(tok, "bw_up_kbps")) {
-+				sqm->bw_up_bytes_ps = v ?
-+					div_u64(clamp_t(u64, v, 64ULL, 10000000ULL) *
-+						1000ULL, 8ULL) : 0ULL;
-+			} else if (!strcmp(tok, "bw_down_kbps")) {
-+				sqm->bw_down_bytes_ps = v ?
-+					div_u64(clamp_t(u64, v, 64ULL, 10000000ULL) *
-+						1000ULL, 8ULL) : 0ULL;
-+			} else if (!strcmp(tok, "ds_bt_rate_kbps")) {
-+				u64 kv = v ? clamp_t(u64, v, 64ULL, 2500000ULL) : 0ULL;
-+				u64 bps = div_u64(kv * 1000ULL, 8ULL);
-+
-+				if (sqm->ds_bt_rate_bytes_ps != bps) {
-+					sqm->ds_bt_rate_bytes_ps = bps;
-+					bump_policy = true;
-+					bump_plcr = true;
-+				}
-+			} else if (!strcmp(tok, "ds_bulk_rate_kbps")) {
-+				u64 kv = v ? clamp_t(u64, v, 64ULL, 2500000ULL) : 0ULL;
-+				u64 bps = div_u64(kv * 1000ULL, 8ULL);
-+
-+				if (sqm->ds_bulk_rate_bytes_ps != bps) {
-+					sqm->ds_bulk_rate_bytes_ps = bps;
-+					bump_policy = true;
-+					bump_plcr = true;
-+				}
-+			} else if (!strcmp(tok, "elephant_mb")) {
-+				sqm->elephant_bytes = clamp_t(u64, v, 2ULL,
-+							      1024ULL) << 20;
-+			} else if (!strcmp(tok, "port_ttl")) {
-+				sqm->port_ttl_sec = (u32)clamp_t(u64, v, 30ULL,
-+								 86400ULL);
-+			} else if (!strcmp(tok, "p2p_ttl")) {
-+				sqm->p2p_ttl_sec = (u32)clamp_t(u64, v, 30ULL,
-+								86400ULL);
-+			} else if (!strcmp(tok, "trust_dscp")) {
-+				if (v > 2) {
-+					spin_unlock_bh(&sqm->lock);
-+					return -EINVAL;
-+				}
-+				sqm->trust_dscp = (u8)v;
-+			} else if (!strcmp(tok, "wash_dscp_up")) {
-+				u8 nv = v ? 1 : 0;
-+
-+				if (sqm->wash_dscp_up != nv) {
-+					sqm->wash_dscp_up = nv;
-+					bump_policy = true;
-+				}
-+			} else if (!strcmp(tok, "wash_dscp_down")) {
-+				u8 nv = v ? 1 : 0;
-+
-+				if (sqm->wash_dscp_down != nv) {
-+					sqm->wash_dscp_down = nv;
-+					bump_policy = true;
-+				}
-+			} else if (!strcmp(tok, "udp_game_max_pps")) {
-+				sqm->udp_game_max_pps = (u32)clamp_t(u64, v,
-+								     0ULL, 20000ULL);
-+			} else if (!strcmp(tok, "ack_demote_ratio")) {
-+				sqm->ack_demote_ratio = (u32)clamp_t(u64, v,
-+								     0ULL, 500ULL);
-+			} else {
-+				spin_unlock_bh(&sqm->lock);
-+				return -EINVAL;
-+			}
++		if (!sub)
++			return -EINVAL;
++		if (!strcmp(sub, "begin")) {
++			kvfree(sqm->oaf_stage);
++			sqm->oaf_stage = kvzalloc(sizeof(*sqm->oaf_stage),
++						  GFP_KERNEL);
++			return sqm->oaf_stage ? 0 : -ENOMEM;
 +		}
-+		if (bump_plcr) {
-+			if (++sqm->plcr_gen == 0)
-+				sqm->plcr_gen = 1;
++		if (!strcmp(sub, "abort")) {
++			kvfree(sqm->oaf_stage);
++			sqm->oaf_stage = NULL;
++			return 0;
 +		}
-+		if (bump_policy) {
-+			nf_sqm_bump_policy_locked(sqm);
-+			*need_kick = true;
++		if (!strcmp(sub, "commit")) {
++			struct nf_sqm_oaf_stage *st = sqm->oaf_stage;
++			u32 i;
++
++			if (!st)
++				return -EINVAL;
++			spin_lock_bh(&sqm->lock);
++			nf_sqm_domains_clear_locked(sqm);
++			nf_sqm_sigs_clear_locked(sqm);
++			for (i = 0; i < st->domains_count &&
++				    i < NF_SQM_MAX_DOMAINS; i++) {
++				struct nf_sqm_domain_entry *d =
++					&sqm->domains[sqm->domains_count++];
++
++				*d = st->domains[i];
++				INIT_HLIST_NODE(&d->hnode);
++				if (d->custom)
++					sqm->custom_domains_count++;
++				if (d->substring) {
++					sqm->substr_domains_count++;
++					hlist_add_head(&d->hnode,
++						       &sqm->substr_domains[d->custom ? 1U : 0U]);
++				} else {
++					hash_add(sqm->domains_ht, &d->hnode,
++						 nf_sqm_str_hash(d->pattern, d->len));
++				}
++			}
++			for (i = 0; i < st->sigs_count &&
++				    i < NF_SQM_MAX_SIGS; i++) {
++				struct nf_sqm_sig_entry *s =
++					&sqm->sigs[sqm->sigs_count++];
++
++				*s = st->sigs[i];
++				INIT_HLIST_NODE(&s->dport_node);
++				INIT_LIST_HEAD(&s->wild_list);
++				if (s->custom)
++					sqm->custom_sigs_count++;
++				nf_sqm_sig_link_locked(sqm, s);
++			}
++			nf_sqm_recompute_udp_sig_bytes_locked(sqm);
++			memset(sqm->ep_cache, 0, sizeof(sqm->ep_cache));
++			spin_unlock_bh(&sqm->lock);
++
++			kvfree(st);
++			sqm->oaf_stage = NULL;
++			return 0;
 +		}
-+		spin_unlock_bh(&sqm->lock);
-+		if (enable_acct)
-+			nf_ct_set_acct(net, true);
-+		return 0;
++		return -EINVAL;
 +	}
 +
 +	if (!strcmp(cmd, "domain")) {
@@ -7826,6 +7455,13 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			return -EINVAL;
 +		arg = arg ? strim(arg) : "";
 +		if (!strcmp(sub, "clear")) {
++			if (sqm->oaf_stage) {
++				memset(sqm->oaf_stage->domains, 0,
++				       sizeof(sqm->oaf_stage->domains));
++				sqm->oaf_stage->domains_count = 0;
++				sqm->oaf_stage->custom_domains_count = 0;
++				return 0;
++			}
 +			spin_lock_bh(&sqm->lock);
 +			nf_sqm_domains_clear_locked(sqm);
 +			spin_unlock_bh(&sqm->lock);
@@ -7845,7 +7481,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			return -EINVAL;
 +
 +		{
-+			unsigned int non_wild = 0;
++			unsigned int non_wild_non_dot = 0;
 +
 +			if (pat[0] == '*' && pat[1] == '.') {
 +				pat += 2;
@@ -7856,6 +7492,8 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +				clean[w++] = '*';
 +				pat++;
 +			}
++			if (!*pat || pat[0] == '.')
++				return -EINVAL;
 +			for (i = 0; pat[i] && w < sizeof(clean) - 1; i++) {
 +				u8 c = (u8)pat[i];
 +
@@ -7865,18 +7503,68 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +						clean[w++] = '*';
 +					continue;
 +				}
++				if (c == '.') {
++					if (w > 0 && clean[w - 1] == '.')
++						return -EINVAL;
++					clean[w++] = '.';
++					continue;
++				}
 +				c = (u8)tolower(c);
 +				if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-+				      c == '.' || c == '-' || c == '_'))
++				      c == '-' || c == '_'))
 +					return -EINVAL;
 +				clean[w++] = (char)c;
-+				non_wild++;
++				non_wild_non_dot++;
 +			}
-+			while (w > 0 && clean[w - 1] == '.')
-+				w--;
-+			if (non_wild < 2 || w < 2)
++			if (w > 0 && clean[w - 1] == '.')
++				return -EINVAL;
++			if (non_wild_non_dot < 2 || w < 2)
 +				return -EINVAL;
 +			clean[w] = '\0';
++		}
++
++		if (sqm->oaf_stage) {
++			struct nf_sqm_oaf_stage *st = sqm->oaf_stage;
++
++			for (i = 0; i < st->domains_count; i++) {
++				struct nf_sqm_domain_entry *d = &st->domains[i];
++
++				if (d->used && d->substring == substr &&
++				    !strcmp(d->pattern, clean)) {
++					if (d->custom && !custom)
++						return 0;
++					if (!d->custom && custom)
++						st->custom_domains_count++;
++					d->queue = dq;
++					d->flags = dflags;
++					d->custom = custom;
++					if (cat_id)
++						d->cat_id = cat_id;
++					if (app_id)
++						d->app_id = app_id;
++					return 0;
++				}
++			}
++			if (st->domains_count >= NF_SQM_MAX_DOMAINS)
++				return -ENOSPC;
++			{
++				struct nf_sqm_domain_entry *d =
++					&st->domains[st->domains_count++];
++
++				memset(d, 0, sizeof(*d));
++				strscpy(d->pattern, clean, sizeof(d->pattern));
++				d->len = (u8)w;
++				d->queue = dq;
++				d->flags = dflags;
++				d->custom = custom;
++				d->cat_id = cat_id;
++				d->app_id = app_id;
++				d->used = true;
++				d->substring = substr;
++				if (custom)
++					st->custom_domains_count++;
++			}
++			return 0;
 +		}
 +
 +		spin_lock_bh(&sqm->lock);
@@ -8243,7 +7931,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			bool has_peer = false, any_lan = false, has_mac = false;
 +			bool ttl_set = false;
 +			unsigned int tmp_p;
-+			unsigned long now __maybe_unused = jiffies;
++			unsigned long now = jiffies;
 +
 +			scope_s = strsep(&arg, " \t");
 +			proto_s = arg ? strsep(&arg, " \t") : NULL;
@@ -8580,7 +8268,19 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		if (err)
 +			return err;
 +		spin_lock_bh(&sqm->lock);
-+		nf_sqm_unlearn_ip_locked(sqm, fam, &addr, jiffies);
++		if ((fam == NFPROTO_IPV4 && plen == 32) ||
++		    (fam == NFPROTO_IPV6 && plen == 128)) {
++			nf_sqm_unlearn_ip_locked(sqm, fam, &addr, jiffies);
++		} else {
++			struct nf_sqm_whitelist_entry we = {
++				.family = fam,
++				.prefixlen = plen,
++				.used = true,
++				.addr = addr,
++			};
++
++			nf_sqm_unlearn_cidr_locked(sqm, &we, jiffies);
++		}
 +		spin_unlock_bh(&sqm->lock);
 +		*need_kick = true;
 +		return 0;
@@ -8645,10 +8345,11 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	memcpy(kbuf, buf, size);
 +	kbuf[size] = '\0';
 +
-+	rcu_read_lock();
-+	sqm = rcu_dereference(net->ft.sqm);
++	mutex_lock(&nf_sqm_ctl_mutex);
++	sqm = rcu_dereference_protected(net->ft.sqm,
++					lockdep_is_held(&nf_sqm_ctl_mutex));
 +	if (!sqm) {
-+		rcu_read_unlock();
++		mutex_unlock(&nf_sqm_ctl_mutex);
 +		kvfree(kbuf);
 +		return -ENODEV;
 +	}
@@ -8658,7 +8359,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		if (err)
 +			break;
 +	}
-+	rcu_read_unlock();
++	mutex_unlock(&nf_sqm_ctl_mutex);
 +	kvfree(kbuf);
 +	if (need_kick)
 +		nf_flow_table_kick_gc(net);
@@ -8811,22 +8512,6 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			dst->app_id = s->app_id;
 +			dst->hits = s->hits;
 +			strscpy(dst->name, s->name, sizeof(dst->name));
-+		}
-+		for (i = 2; i < NF_SQM_HW_DPI_MAX_CODE &&
-+			    kreq->out_app_hits < kreq->max_app_hits; i++) {
-+			u32 hh = (u32)atomic_read(&sqm->hw_dpi_code_hits[i]);
-+			struct nf_sqm_app_hit_rec *dst;
-+
-+			if (!hh || !nf_sqm_hw_dpi_map[i].tag_name)
-+				continue;
-+			dst = &kreq->app_hits[kreq->out_app_hits++];
-+			memset(dst, 0, sizeof(*dst));
-+			dst->kind = 2;
-+			dst->queue = nf_sqm_hw_dpi_map[i].queue;
-+			dst->app_id = nf_sqm_hw_dpi_map[i].app_id;
-+			dst->hits = hh;
-+			strscpy(dst->name, nf_sqm_hw_dpi_map[i].tag_name,
-+				sizeof(dst->name));
 +		}
 +	}
 +
@@ -8992,7 +8677,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +						sqm, m->mac,
 +						NF_SQM_AUDIT_PCDN_ALERT,
 +						NF_SQM_CAT_P2P,
-+						NF_SQM_APP_THUNDER_PCDN,
++						NF_SQM_APP_UNKNOWN,
 +						7U, m->tx_bytes >> 20);
 +			}
 +			for (j = 0; j < sqm->mac_rules_count; j++) {
@@ -9012,7 +8697,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			memset(dst, 0, sizeof(*dst));
 +			ether_addr_copy(dst->mac, m->mac);
 +			dst->policy_state = nf_sqm_mac_eval_policy_locked(
-+				sqm, m->mac, NULL, NULL);
++				sqm, m->mac, NULL, NULL, NULL);
 +			dst->is_p2p = (is_p2p ? 1U : 0U) |
 +				      (is_pcdn ? 2U : 0U) |
 +				      (mac_qhit ? 4U : 0U);
@@ -9151,7 +8836,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	sqm->ds_bt_rate_bytes_ps = 0;
 +	sqm->ds_bulk_rate_bytes_ps = 0;
 +	sqm->port_ttl_sec = 600;
-+	sqm->trust_dscp = 1;
++	sqm->trust_dscp = 0;
 +	sqm->wash_dscp_up = 0;
 +	sqm->wash_dscp_down = 0;
 +	sqm->udp_game_max_pps = 450;
@@ -9192,12 +8877,19 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +
 +	if (unlikely(!net))
 +		return;
-+	sqm = rcu_dereference_raw(net->ft.sqm);
-+	if (!sqm)
++	mutex_lock(&nf_sqm_ctl_mutex);
++	sqm = rcu_dereference_protected(net->ft.sqm,
++					lockdep_is_held(&nf_sqm_ctl_mutex));
++	if (!sqm) {
++		mutex_unlock(&nf_sqm_ctl_mutex);
 +		return;
++	}
 +	rcu_assign_pointer(net->ft.sqm, NULL);
++	mutex_unlock(&nf_sqm_ctl_mutex);
 +	synchronize_rcu();
 +	cancel_work_sync(&sqm->gc_kick_work);
++	kvfree(sqm->oaf_stage);
++	sqm->oaf_stage = NULL;
 +	kvfree(sqm);
 +}
 +
@@ -9220,7 +8912,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +EXPORT_SYMBOL_GPL(nf_flow_sqm_set_hw_ops);
 --- a/include/linux/skbuff.h
 +++ b/include/linux/skbuff.h
-@@ -1035,6 +1035,9 @@
+@@ -1036,6 +1036,9 @@
  #if defined(CONFIG_NET_SCHED) || defined(CONFIG_NET_XGRESS)
  	__u16			tc_index;	/* traffic control index */
  #endif

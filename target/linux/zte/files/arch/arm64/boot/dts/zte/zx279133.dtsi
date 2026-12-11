@@ -166,11 +166,6 @@
 			#clock-cells = <1>;
 		};
 
-		pcie_syscon: syscon@10e00000 {
-			compatible = "zte,zx279133-pcie-syscon", "syscon";
-			reg = <0x0 0x10e00000 0x0 0x50>;
-		};
-
 		idm_cci: syscon@10e00078 {
 			compatible = "zte,zx279133-idm-cci", "syscon";
 			reg = <0x0 0x10e00078 0x0 0x8>;
@@ -264,6 +259,21 @@
 				pins = "p2-2";
 			};
 
+			i2c1_pins: i2c1-pins {
+				function = "i2c1";
+				pins = "p0-8", "p0-9";
+			};
+
+			mdio0_pins: mdio0-pins {
+				function = "mdio0";
+				pins = "p2-10", "p2-11";
+			};
+
+			mdio1_pins: mdio1-pins {
+				function = "mdio1";
+				pins = "p2-0", "p2-1";
+			};
+
 			pcie0_pins: pcie0-pins {
 				function = "pcie0";
 				pins = "p4-2", "p4-3";
@@ -272,6 +282,11 @@
 			pcie1_pins: pcie1-pins {
 				function = "pcie1";
 				pins = "p4-4", "p4-5";
+			};
+
+			ssp0_pins: ssp0-pins {
+				function = "ssp0";
+				pins = "p1-0", "p1-1", "p1-2", "p1-3", "p1-4";
 			};
 		};
 
@@ -384,6 +399,26 @@
 			status = "disabled";
 		};
 
+		usb_cci: syscon@1903000 {
+			compatible = "zte,zx279133-usb-cci", "syscon";
+			reg = <0x0 0x01903000 0x0 0x4>;
+		};
+
+		usb_top: syscon@15000000 {
+			compatible = "zte,zx279133-usb-top", "syscon";
+			reg = <0x0 0x15000000 0x0 0x100>;
+		};
+
+		usb2_phy: syscon@15004000 {
+			compatible = "zte,zx279133-usb-phy", "syscon";
+			reg = <0x0 0x15004000 0x0 0x1000>;
+		};
+
+		usb3_phy: syscon@1500c000 {
+			compatible = "zte,zx279133-usb-phy", "syscon";
+			reg = <0x0 0x1500c000 0x0 0x1000>;
+		};
+
 		usb2: usb@15008000 {
 			compatible = "zte,zx279133-xhci";
 			reg = <0x0 0x15008000 0x0 0x4000>;
@@ -392,8 +427,20 @@
 				 <&topcrm ZX279133_TOPCRM_CLK_USB_PCLK>,
 				 <&topcrm ZX279133_TOPCRM_CLK_USB_CCI_ACLK>;
 			clock-names = "core", "reg", "cci";
+			resets = <&top_reset ZX279133_TOP_RESET_USB>;
+			zte,usb-top = <&usb_top>;
+			zte,usb-phy = <&usb2_phy>;
+			zte,usb-cci = <&usb_cci>;
+			zte,usb-port = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			dma-coherent;
 			status = "disabled";
+
+			usb2_port1: port@1 {
+				reg = <1>;
+				#trigger-source-cells = <0>;
+			};
 		};
 
 		usb3: usb3@15010000 {
@@ -404,46 +451,20 @@
 				 <&topcrm ZX279133_TOPCRM_CLK_USB_PCLK>,
 				 <&topcrm ZX279133_TOPCRM_CLK_USB_CCI_ACLK>;
 			clock-names = "core", "reg", "cci";
+			resets = <&top_reset ZX279133_TOP_RESET_USB>;
+			zte,usb-top = <&usb_top>;
+			zte,usb-phy = <&usb3_phy>;
+			zte,usb-cci = <&usb_cci>;
+			zte,usb-port = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			dma-coherent;
 			status = "disabled";
-		};
 
-		pcie0: pcie@15200000 {
-			compatible = "zte,zx279133-pcie";
-			device_type = "pci";
-			reg = <0x0 0x15200000 0x0 0x2000>,
-			      <0x0 0x15204000 0x0 0x1000>,
-			      <0x0 0x1f000000 0x0 0x400000>,
-			      <0x0 0x2f800000 0x0 0x800000>,
-			      <0x0 0x00600060 0x0 0x4>;
-			reg-names = "csr", "phy", "dbi", "config", "spimode";
-			zte,sysctrl = <&pcie_syscon>;
-			#address-cells = <3>;
-			#size-cells = <2>;
-			linux,pci-domain = <0>;
-			bus-range = <0x00 0xff>;
-			ranges = <0x02000000 0x0 0x20000000 0x0 0x20000000
-				  0x0 0x0f000000>;
-			dma-ranges = <0x42000000 0x0 0x80000000 0x0 0x80000000
-				      0x0 0x20000000>;
-			dma-coherent;
-			clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
-				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
-			clock-names = "pclk", "cci";
-			resets = <&top_reset ZX279133_TOP_RESET_PCIE0>;
-			reset-names = "pcie";
-			pinctrl-names = "pcie";
-			pinctrl-0 = <&pcie0_pins>, <&pcie1_pins>;
-			interrupts = <GIC_SPI 105 IRQ_TYPE_EDGE_RISING>;
-			interrupt-names = "link-down";
-			#interrupt-cells = <1>;
-			interrupt-map-mask = <0 0 0 7>;
-			interrupt-map =
-				<0 0 0 1 &gic 0 0 GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
-				<0 0 0 2 &gic 0 0 GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>,
-				<0 0 0 3 &gic 0 0 GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH>,
-				<0 0 0 4 &gic 0 0 GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>;
-			status = "disabled";
+			usb3_port1: port@1 {
+				reg = <1>;
+				#trigger-source-cells = <0>;
+			};
 		};
 
 		lsp1_clk: clock-controller@14f00000 {
@@ -522,6 +543,20 @@
 			status = "disabled";
 		};
 
+		ssp0: spi@14f05000 {
+			compatible = "zte,zx279133-ssp";
+			reg = <0x0 0x14f05000 0x0 0x1000>;
+			clocks = <&lsp1_clk ZX279133_LSP1_CLK_SSP0_PCLK>,
+				 <&lsp1_clk ZX279133_LSP1_CLK_SSP0_WCLK>;
+			clock-names = "pclk", "wclk";
+			resets = <&lsp1_clk ZX279133_LSP1_RESET_SSP0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&ssp0_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		pwm: pwm@14f10000 {
 			compatible = "zte,zx279133-pwm";
 			reg = <0x0 0x14f10000 0x0 0x1000>;
@@ -589,7 +624,7 @@
 			reg = <0x0 0x14f0a000 0x0 0x1000>;
 			clocks = <&lsp1_clk ZX279133_LSP1_CLK_WDT1_PCLK>,
 				 <&lsp1_clk ZX279133_LSP1_CLK_WDT1_WCLK>;
-			clock-names = "pclk", "wclk";
+			clock-names = "pclk", "wdtclk";
 			zte,reset-controller = <&topcrm_wdt>;
 			zte,reset-offset = <0x0>;
 			zte,reset-mask = <0x20>;
@@ -720,6 +755,124 @@
 		nand-ecc-strength-mask = <0x300000>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+		status = "disabled";
+	};
+
+	msi0: msi-controller@1f000000 {
+		compatible = "zte,zx279133-msi", "zte,msi-1.0-zxic-133",
+			     "zte,msi-1.0-zxic";
+		reg = <0x0 0x1f000000 0x0 0x400000>,
+		      <0x0 0x15204000 0x0 0x1000>,
+		      <0x0 0x10e00000 0x0 0x4>;
+		reg-names = "dbi", "phy", "vector_slave";
+		msi-controller;
+		#msi-cells = <0>;
+		num-vectors = <32>;
+		msi_num = <67 68 69 70 71 72 73 74
+			   75 76 77 78 79 80 81 82
+			   83 84 85 86 87 88 89 90
+			   91 92 93 94 95 96 97 98>;
+		status = "disabled";
+	};
+
+	pcie0: pcie@15200000 {
+		compatible = "zte,zx279133-pcie", "zte,ZX279133-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		linux,pci-domain = <0>;
+		msi-parent = <&msi0>;
+		bus-range = <0x00 0xff>;
+		num-lanes = <1>;
+		max-link-speed = <2>;
+		reg = <0x0 0x15200000 0x0 0x2000>,
+		      <0x0 0x15204000 0x0 0x1000>,
+		      <0x0 0x1f000000 0x0 0x400000>,
+		      <0x0 0x2f800000 0x0 0x800000>,
+		      <0x0 0x10e00000 0x0 0x4>,
+		      <0x0 0x10e00000 0x0 0x10000>,
+		      <0x0 0x10e10000 0x0 0x10000>,
+		      <0x0 0x00600060 0x0 0x4>;
+		reg-names = "csr", "phy", "dbi", "config", "msi", "sys", "top", "spimode";
+		clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
+			 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
+		clock-names = "pclk", "cci_aclk";
+		resets = <&top_reset ZX279133_TOP_RESET_PCIE_PHY>;
+		reset-names = "phy";
+		ranges = <0x01000000 0x0 0x2f000000 0x0 0x2f000000 0x0 0x00100000>,
+			 <0x02000000 0x0 0x20000000 0x0 0x20000000 0x0 0x0f000000>;
+		dma-ranges = <0x42000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+		dma-coherent;
+		interrupts = <GIC_SPI 105 IRQ_TYPE_EDGE_RISING>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &gic 0 0 GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &gic 0 0 GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &gic 0 0 GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &gic 0 0 GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+
+	msi1: msi-controller@1f400000 {
+		compatible = "zte,zx279133-msi", "zte,msi-1.0-zxic-133",
+			     "zte,msi-1.0-zxic";
+		reg = <0x0 0x1f400000 0x0 0x400000>,
+		      <0x0 0x15204000 0x0 0x1000>,
+		      <0x0 0x10e00004 0x0 0x4>;
+		reg-names = "dbi", "phy", "vector_slave";
+		msi-controller;
+		#msi-cells = <0>;
+		num-vectors = <32>;
+		msi_num = <118 119 120 121 122 123 124 125
+			   126 127 128 129 130 131 132 133
+			   134 135 136 137 138 139 140 141
+			   142 143 144 145 146 147 148 149>;
+		status = "disabled";
+	};
+
+	pcie1: pcie@15202000 {
+		compatible = "zte,zx279133-pcie", "zte,ZX279133-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		linux,pci-domain = <1>;
+		msi-parent = <&msi1>;
+		bus-range = <0x00 0xff>;
+		num-lanes = <1>;
+		max-link-speed = <2>;
+		reg = <0x0 0x15202000 0x0 0x2000>,
+		      <0x0 0x15204000 0x0 0x1000>,
+		      <0x0 0x1f400000 0x0 0x400000>,
+		      <0x0 0x3f800000 0x0 0x800000>,
+		      <0x0 0x10e00004 0x0 0x4>,
+		      <0x0 0x10e00000 0x0 0x10000>,
+		      <0x0 0x10e10000 0x0 0x10000>,
+		      <0x0 0x0060006c 0x0 0x4>;
+		reg-names = "csr", "phy", "dbi", "config", "msi", "sys", "top", "spimode";
+		clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
+			 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
+		clock-names = "pclk", "cci_aclk";
+		resets = <&top_reset ZX279133_TOP_RESET_PCIE_PHY>;
+		reset-names = "phy";
+		ranges = <0x01000000 0x0 0x3f000000 0x0 0x3f000000 0x0 0x00100000>,
+			 <0x02000000 0x0 0x30000000 0x0 0x30000000 0x0 0x0f000000>;
+		dma-ranges = <0x42000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+		dma-coherent;
+		interrupts = <GIC_SPI 156 IRQ_TYPE_EDGE_RISING>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &gic 0 0 GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &gic 0 0 GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &gic 0 0 GIC_SPI 162 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &gic 0 0 GIC_SPI 161 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+
+	woe: woe@19200000 {
+		compatible = "zte,zx279133-woe", "zte,zx279133-woe-ddr";
+		reg = <0x0 0x19200000 0x0 0x80000>;
+		interrupts = <GIC_SPI 172 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>;
 		status = "disabled";
 	};
 };

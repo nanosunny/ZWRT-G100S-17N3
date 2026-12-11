@@ -1,0 +1,91 @@
+From: G100P port <local>
+Subject: [PATCH] net: zx279133: admit companion UNI57 in the SDT0 VLAN egress rows
+
+PPU PC 852..864 looks the egress port 2-bit mode up in SDT0 (VLAN row of
+the frame VID) and drops mode 0 with reason 31 (PC 4196). The board VID0
+row and the CPU-admission rows copied from it left port 57 at 0, so every
+NPU flow towards the ZX279201 companion 2.5G LAN was dropped. Set mode 3
+for UNI57 like the direct LAN ports. Verified with a PPU trap at PC 864
+and 940 Mbit/s hardware WAN->lan1 at 0% softirq on G100P-17N3.
+---
+--- a/drivers/net/ethernet/zte/zx279133.h
++++ b/drivers/net/ethernet/zte/zx279133.h
+@@ -1550,6 +1550,7 @@
+ bool zx279133_multi_hw_port_present(const struct zx279133_eth *eth, u8 hw_port);
+ u8 zx279133_multi_active_wan_port(const struct zx279133_eth *eth);
+ int zx279133_multi_sync_port_modes(struct zx279133_eth *eth, u8 active_wan);
++void zx279133_vlan_board_companion(bool on);
+ int zx279133_np_set_global_wan_port(struct zx279133_eth *eth, u8 hw_port);
+ void zx279133_np_set_pon_mode(struct zx279133_eth *eth, u8 pon_mode);
+ int zx279133_native_usch_sync_tcont0(struct zx279133_eth *eth, bool is_epon);
+--- a/drivers/net/ethernet/zte/zx279133-np.c
++++ b/drivers/net/ethernet/zte/zx279133-np.c
+@@ -2139,11 +2139,27 @@
+ 	/* SDT0 is a 4096-entry, 128-bit VLAN action table. Apply the board-proven
+ 	 * port policy to VID 0 and, on DSA-switched boards, to VIDs 59..62.
+ 	 */
+-	ret = zx279133_smmu0_write(eth,
+-				  vlan_base << 7,
+-				  zx279133_vlan0_entry,
+-				  ARRAY_SIZE(zx279133_vlan0_entry),
+-				  ZX279133_SMMU0_CMD_WRITE);
++	{
++		u32 vlan0[ZX279133_SMMU0_WORDS];
++
++		memcpy(vlan0, zx279133_vlan0_entry, sizeof(vlan0));
++		/*
++		 * ZX279201 companion UNI57: PC 854 looks the egress port's
++		 * 2-bit mode up in this row and PC 864 drops mode 0 (drop
++		 * reason 31). The board row leaves port 57 out, so every
++		 * hardware flow towards the companion 2.5G port vanished.
++		 * Admit it like the direct LAN ports (mode 3).
++		 */
++		if (eth->zx201_tagging)
++			vlan0[3 - ZX279133_ZX201_UNI_PORT / 16] |=
++				3U << ((ZX279133_ZX201_UNI_PORT % 16) * 2);
++		zx279133_vlan_board_companion(eth->zx201_tagging);
++		ret = zx279133_smmu0_write(eth,
++					  vlan_base << 7,
++					  vlan0,
++					  ARRAY_SIZE(vlan0),
++					  ZX279133_SMMU0_CMD_WRITE);
++	}
+ 	if (ret || eth->multi_port_mode)
+ 		return ret;
+ 
+--- a/drivers/net/ethernet/zte/zx279133-offload-api.c
++++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
+@@ -1417,10 +1417,21 @@
+ EXPORT_SYMBOL_GPL(zte_nppt_vlan_status);
+ 
+ /* A configured VLAN must admit the first packet before any flow exists. */
+-static const struct zte_nppt_vlan_row zx279133_vlan_board = {
++static struct zte_nppt_vlan_row zx279133_vlan_board = {
+ 	.words = { 4290772992U, 65535, 4294967295U, 16383 },
+ };
++
++/* Board VID0 row plus the ZX279201 companion UNI57 egress mode (3). */
++void zx279133_vlan_board_companion(bool on)
++{
++	u32 bit = 3U << ((ZX279133_ZX201_UNI_PORT % 16) * 2);
+ 
++	if (on)
++		zx279133_vlan_board.words[3 - ZX279133_ZX201_UNI_PORT / 16] |= bit;
++	else
++		zx279133_vlan_board.words[3 - ZX279133_ZX201_UNI_PORT / 16] &= ~bit;
++}
++
+ static int zx279133_vlan_write_checked(struct zx279133_eth *eth, u16 vid,
+ 				       const struct zte_nppt_vlan_row *row)
+ {
+@@ -3383,9 +3394,7 @@
+ struct zte_nppt_vlan *zte_nppt_vlan_get(struct zte_nppt *np, u16 vid)
+ {
+ 	/* Board VID0 words observed and packet-tested in R12/R16. */
+-	static const struct zte_nppt_vlan_row board = {
+-		.words = { 4290772992U, 65535, 4294967295U, 16383 },
+-	};
++	const struct zte_nppt_vlan_row board = zx279133_vlan_board;
+ 	struct zte_nppt_vlan_row base, check;
+ 	struct zte_nppt_vlan *v;
+ 	int ret = zte_nppt_native_ready(np);

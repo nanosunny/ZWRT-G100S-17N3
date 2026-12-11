@@ -36,3 +36,4 @@ git-src
 .cproject
 .ccache
 .vscode*
+/out-g100p-256m/

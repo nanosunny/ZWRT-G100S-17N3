@@ -1,18 +1,54 @@
-Subject: [PATCH] mac80211: backports Linux 7.3 compatibility fixes
+From: ZWRT Project <dev@zwrt.local>
+Subject: [PATCH] backports: add Linux 7.3 compatibility shims
 
-1. Guard legacy SOCKWQ_ASYNC_* macros in backport-include/linux/net.h with
-   LINUX_VERSION_IS_LESS(4,4,0) because newer kernels define them as enum
-   constants rather than preprocessor macros.
-2. Include <linux/hex.h> for mac_pton() and return const struct ns_common *
-   from wiphy_namespace() on Linux >= 6.19 / 7.x.
-
+Adapt backports-6.18.55 to Linux 7.3 kernels:
+- Recognize 7.x kernel versions in Makefile Kconfig.versions generator.
+- Include <linux/hex.h> from backport-include/linux/kernel.h on >= 7.0
+  so mac_pton() and hex helpers remain available to cfg80211/mac80211.
+- Guard SOCKWQ_ASYNC_{NOSPACE,WAITDATA} fallback macros on < 7.0 since
+  Linux 7.x defines them as enum socket_flags rather than macros.
+- Pass dev_net(dev) to wireless_nlevent_flush() on Linux >= 7.0.
+- Return const struct ns_common * via to_ns_common() from
+  wiphy_namespace() on Linux >= 7.0.
+---
+--- a/Makefile
++++ b/Makefile
+@@ -92,12 +92,13 @@
+ 
+ Kconfig.versions: Kconfig.kernel
+ 	@kver=$$($(MAKE) --no-print-directory -C $(KLIB_BUILD) M=$(BACKPORT_DIR)	\
+-		kernelversion |	sed 's/^\(\([3-6]\|2\.6\)\.[0-9]\+\).*/\1/;t;d');\
++		kernelversion |	sed 's/^\(\([3-7]\|2\.6\)\.[0-9]\+\).*/\1/;t;d');\
+ 	test "$$kver" != "" || echo "Kernel version parse failed!"		;\
+ 	test "$$kver" != ""							;\
+ 	kvers="$$kvers $$(seq 0 20 | sed 's/^/4./')"				;\
+ 	kvers="$$kvers $$(seq 0 19 | sed 's/^/5./')"				;\
+ 	kvers="$$kvers $$(seq 0 20 | sed 's/^/6./')"				;\
++	kvers="$$kvers $$(seq 0 20 | sed 's/^/7./')"				;\
+ 	print=0									;\
+ 	for v in $$kvers ; do							\
+ 		if [ "$$print" = "1" ] ; then					\
+--- a/backport-include/linux/kernel.h
++++ b/backport-include/linux/kernel.h
+@@ -2,6 +2,10 @@
+ #define __BACKPORT_KERNEL_H
+ #include_next <linux/kernel.h>
+ #include <linux/version.h>
++
++#if LINUX_VERSION_IS_GEQ(7,0,0)
++#include <linux/hex.h>
++#endif
+ 
+ #if LINUX_VERSION_IS_LESS(4,17,0)
+ 
 --- a/backport-include/linux/net.h
 +++ b/backport-include/linux/net.h
-@@ -4,11 +4,13 @@
+@@ -4,11 +4,14 @@
  #include <linux/static_key.h>
  
  
-+#if LINUX_VERSION_IS_LESS(4,4,0)
++#include <linux/version.h>
++#if LINUX_VERSION_IS_LESS(7,0,0)
  #ifndef SOCKWQ_ASYNC_NOSPACE
  #define SOCKWQ_ASYNC_NOSPACE   SOCK_ASYNC_NOSPACE
  #endif
@@ -22,23 +58,27 @@ Subject: [PATCH] mac80211: backports Linux 7.3 compatibility fixes
 +#endif
  
  #endif /* __BACKPORT_LINUX_NET_H */
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -1761,7 +1761,11 @@
+ 		return NOTIFY_DONE;
+ 	}
+ 
++#if LINUX_VERSION_IS_GEQ(7,0,0)
++	wireless_nlevent_flush(dev_net(dev));
++#else
+ 	wireless_nlevent_flush();
++#endif
+ 
+ 	return NOTIFY_OK;
+ }
 --- a/net/wireless/sysfs.c
 +++ b/net/wireless/sysfs.c
-@@ -10,6 +10,9 @@
- #include <linux/device.h>
- #include <linux/module.h>
- #include <linux/netdevice.h>
-+#if LINUX_VERSION_IS_GEQ(6,19,0)
-+#include <linux/hex.h>
-+#endif
- #include <linux/nl80211.h>
- #include <linux/rtnetlink.h>
- #include <net/cfg80211.h>
-@@ -174,12 +177,21 @@ static SIMPLE_DEV_PM_OPS(wiphy_pm_ops, w
+@@ -171,12 +171,21 @@
  #define WIPHY_PM_OPS NULL
  #endif
  
-+#if LINUX_VERSION_IS_GEQ(6,19,0)
++#if LINUX_VERSION_IS_GEQ(7,0,0)
 +static const struct ns_common *wiphy_namespace(const struct device *d)
 +{
 +	struct wiphy *wiphy = container_of(d, struct wiphy, dev);
@@ -56,15 +96,3 @@ Subject: [PATCH] mac80211: backports Linux 7.3 compatibility fixes
  
  struct class ieee80211_class = {
  	.name = "ieee80211",
---- a/net/mac80211/debugfs_netdev.c
-+++ b/net/mac80211/debugfs_netdev.c
-@@ -8,6 +8,9 @@
- 
- #include <linux/kernel.h>
- #include <linux/device.h>
-+#if LINUX_VERSION_IS_GEQ(6,19,0)
-+#include <linux/hex.h>
-+#endif
- #include <linux/if.h>
- #include <linux/if_ether.h>
- #include <linux/interrupt.h>

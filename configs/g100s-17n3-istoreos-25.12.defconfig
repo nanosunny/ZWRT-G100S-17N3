@@ -564,3 +564,5 @@ CONFIG_PACKAGE_kmod-geneve=m
 CONFIG_PACKAGE_kmod-ikconfig=m
 CONFIG_PACKAGE_kmod-tcp-hybla=m
 CONFIG_PACKAGE_kmod-tcp-scalable=m
+CONFIG_PACKAGE_kmod-inet-diag=y
+CONFIG_KERNEL_INET_DIAG=y

@@ -10,7 +10,7 @@
 
 [ -r /proc/device-tree/compatible ] || exit 0
 tr '\0' '\n' < /proc/device-tree/compatible | \
-	grep -qE '^zte,(zxen-)?g100s-17n3$' || exit 0
+	grep -qE '^zte,((zxen-)?g100s-17n3|g100p-17n3-256m)$' || exit 0
 
 [ "$(uci -q get system.@system[0].g100s_wifi_mesh_init)" = "1" ] && exit 0
 

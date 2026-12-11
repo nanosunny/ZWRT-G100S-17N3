@@ -1,0 +1,34 @@
+From: Heroicus <163228373+Heroicus@users.noreply.github.com>
+Subject: [PATCH] net: zx279133: keep mac80211 VAPs in the offload flowtable without D-15
+
+With wifi_d15_en=0 and no WOE, zte_nppt_is_vport_dev() rejects mac80211
+VAPs, so the indirect flow block bind fails with -EOPNOTSUPP and firewall4
+loses phy*-ap* from the offload flowtable. Accept the bind for cfg80211
+netdevs; per-flow hardware adds still fail in zte_nppt_dev_port(), so the
+flows stay on the software fast path.
+---
+Index: linux-7.3.8/drivers/net/ethernet/zte/zx279133-offload-api.c
+===================================================================
+--- linux-7.3.8.orig/drivers/net/ethernet/zte/zx279133-offload-api.c
++++ linux-7.3.8/drivers/net/ethernet/zte/zx279133-offload-api.c
+@@ -588,7 +588,19 @@ bool zte_nppt_is_vport_dev(struct zte_np
+ {
+ 	struct zx279133_eth *eth = np ? np->eth : NULL;
+ 
+-	return eth && (zx279133_wifi_dev_owned(eth, dev) ||
++	if (!eth || !dev)
++		return false;
++	/*
++	 * With D-15 and WOE both off a mac80211 VAP owns no NPU vport, but
++	 * firewall4 still lists it in the offload flowtable. Refusing the
++	 * block bind makes the indirect setup return -EOPNOTSUPP and drops
++	 * the VAP from the flowtable. Accept the bind: per-flow hardware
++	 * adds still fail in zte_nppt_dev_port(), so these flows stay on the
++	 * software fast path.
++	 */
++	if (dev->ieee80211_ptr && !netif_is_bridge_master(dev))
++		return true;
++	return (zx279133_wifi_dev_owned(eth, dev) ||
+ 		zx279133_usb_dev_owned(eth, dev) ||
+ 		(zx279133_usb_is_candidate_dev(dev) &&
+ 		 !netif_is_bridge_port(dev) &&

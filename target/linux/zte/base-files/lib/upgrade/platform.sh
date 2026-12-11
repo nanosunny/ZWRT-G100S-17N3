@@ -682,9 +682,18 @@ zte_plugin_reset_overlay() {
 	rmdir "$mnt"
 }
 
+# Map the running G100 board to its OpenWrt device (sysupgrade tar dir suffix).
+zte_g100s_device() {
+	case "$(zte_board_name)" in
+		zte,g100p-17n3-256m) echo "zte_g100p-17n3-256m" ;;
+		*) echo "zte_g100s-17n3" ;;
+	esac
+}
+
 zte_g100s_check_image() {
 	local img="$1"
 	local cmd board_dir kmtd umtd ksz ktype rtype
+	local g100_dev="$(zte_g100s_device)"
 
 	kmtd="$(find_mtd_index kernel)"
 	umtd="$(find_mtd_index ubi)"
@@ -695,7 +704,16 @@ zte_g100s_check_image() {
 
 	local rmtd="$(find_mtd_index rescue)"
 	local layout_compat=""
-	if [ -n "$rmtd" ] && grep -q "^mtd${kmtd}: 01000000 " /proc/mtd 2>/dev/null && \
+	if [ "$g100_dev" = "zte_g100p-17n3-256m" ]; then
+		# G100P-17N3 256 MiB NAND: 16 MiB kernel @ 0x1700000 + 213 MiB ubi, compat 1.0
+		if [ -z "$rmtd" ] && grep -q "^mtd${kmtd}: 01000000 " /proc/mtd 2>/dev/null && \
+		   grep -q "^mtd${umtd}: 0d500000 " /proc/mtd 2>/dev/null; then
+			layout_compat="1.0"
+		else
+			v "G100P-17N3-256M: unsupported flash layout (expect mtd kernel 01000000 + ubi 0d500000); use g100p-migrate-256m.sh"
+			return 1
+		fi
+	elif [ -n "$rmtd" ] && grep -q "^mtd${kmtd}: 01000000 " /proc/mtd 2>/dev/null && \
 	   grep -q "^mtd${rmtd}: 01000000 " /proc/mtd 2>/dev/null && \
 	   grep -q "^mtd${umtd}: 1c000000 " /proc/mtd 2>/dev/null; then
 		layout_compat="3.0"
@@ -714,10 +732,10 @@ zte_g100s_check_image() {
 	fi
 
 	cmd="$(identify_if_gzip "$img")cat"
-	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 "^sysupgrade-zte_g100s-17n3/$")"
+	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 "^sysupgrade-${g100_dev}/$")"
 	board_dir="${board_dir%/}"
 	if [ -z "$board_dir" ]; then
-		v "G100S-17N3: invalid sysupgrade tar (missing sysupgrade-zte_g100s-17n3/)"
+		v "G100S-17N3: invalid sysupgrade tar (missing sysupgrade-${g100_dev}/)"
 		return 1
 	fi
 
@@ -762,12 +780,20 @@ zte_g100s_check_image() {
 
 	CI_KERNPART="kernel"
 	CI_UBIPART="ubi"
-	nand_do_platform_check "zte,g100s-17n3" "$img"
+	nand_do_platform_check "$(zte_board_name)" "$img"
+}
+
+zte_mtd_is_writeable() {
+	local idx="$1" flags
+	[ -n "$idx" ] && [ -r "/sys/class/mtd/mtd${idx}/flags" ] || return 1
+	flags="$(cat "/sys/class/mtd/mtd${idx}/flags" 2>/dev/null)"
+	[ -n "$flags" ] && [ $(( flags & 0x400 )) -ne 0 ]
 }
 
 platform_check_image() {
+	local k1 k ubi
 	case "$(zte_board_name)" in
-		zte,g100s-17n3|zte,zxen-g100s-17n3)
+		zte,g100s-17n3|zte,zxen-g100s-17n3|zte,g100p-17n3-256m)
 			zte_g100s_check_image "$1"
 			;;
 		zte,zx279133-sr1010)
@@ -777,13 +803,28 @@ platform_check_image() {
 			zte_sr1010_max_check_image "$1"
 			;;
 		*)
-			if [ -n "$(find_mtd_index kernel1)" ]; then
-				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$(find_mtd_index ubi)" ]; then
+			k1="$(find_mtd_index kernel1)"
+			ubi="$(find_mtd_index ubi)"
+			if [ -n "$k1" ]; then
+				if ! zte_mtd_is_writeable "$k1"; then
+					v "flash upgrade disabled: kernel1 (mtd${k1}) is read-only"
+					return 1
+				fi
+				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$ubi" ]; then
 					zte_onu_check_image "$1"
 				else
+					if ! zte_mtd_is_writeable "$ubi"; then
+						v "flash upgrade disabled: ubi (mtd${ubi}) is read-only"
+						return 1
+					fi
 					zte_zxboot_ubi_check_image "$1"
 				fi
-			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$(find_mtd_index ubi)" ]; then
+			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$ubi" ]; then
+				k="$(find_mtd_index kernel)"
+				if ! zte_mtd_is_writeable "$k" || ! zte_mtd_is_writeable "$ubi"; then
+					v "flash upgrade disabled: target MTD partition is read-only"
+					return 1
+				fi
 				CI_KERNPART="kernel"
 				CI_UBIPART="ubi"
 				nand_do_platform_check "$(zte_board_name)" "$1"
@@ -851,6 +892,7 @@ zte_g100s_do_upgrade() {
 	local img="$1"
 	local kmtd umtd kdev cmd board_dir ktmp="/tmp/g100s-kernel.fit"
 	local ksz ksha rsha rootfs_sz rootfs_type ubidev rootvol
+	local g100_dev="$(zte_g100s_device)"
 
 	export SAVE_LOG=0
 
@@ -872,10 +914,10 @@ zte_g100s_do_upgrade() {
 		return 1
 	}
 
-	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 "^sysupgrade-zte_g100s-17n3/$")"
+	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 "^sysupgrade-${g100_dev}/$")"
 	board_dir="${board_dir%/}"
 	[ -n "$board_dir" ] || {
-		v "G100S-17N3: missing sysupgrade-zte_g100s-17n3/ directory; flash untouched"
+		v "G100S-17N3: missing sysupgrade-${g100_dev}/ directory; flash untouched"
 		return 1
 	}
 
@@ -1030,15 +1072,16 @@ zte_g100s_do_upgrade() {
 
 platform_pre_upgrade() {
 	case "$(zte_board_name)" in
-		zte,g100s-17n3|zte,zxen-g100s-17n3)
+		zte,g100s-17n3|zte,zxen-g100s-17n3|zte,g100p-17n3-256m)
 			export SAVE_LOG=0
 			;;
 	esac
 }
 
 platform_do_upgrade() {
+	local k1 k ubi
 	case "$(zte_board_name)" in
-		zte,g100s-17n3|zte,zxen-g100s-17n3)
+		zte,g100s-17n3|zte,zxen-g100s-17n3|zte,g100p-17n3-256m)
 			zte_g100s_do_upgrade "$1" || {
 				v "G100S-17N3 atomic upgrade aborted; rebooting safely"
 				sync
@@ -1056,19 +1099,34 @@ platform_do_upgrade() {
 			zte_sr1010_max_do_upgrade "$1"
 			;;
 		*)
-			if [ -n "$(find_mtd_index kernel1)" ]; then
-				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$(find_mtd_index ubi)" ]; then
+			k1="$(find_mtd_index kernel1)"
+			ubi="$(find_mtd_index ubi)"
+			if [ -n "$k1" ]; then
+				if ! zte_mtd_is_writeable "$k1"; then
+					v "flash upgrade disabled: kernel1 (mtd${k1}) is read-only"
+					return 1
+				fi
+				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$ubi" ]; then
 					zte_onu_do_upgrade "$1" || {
 						v "ZTE ONU kernel1 firmware flash failed"
 						return 1
 					}
 				else
+					if ! zte_mtd_is_writeable "$ubi"; then
+						v "flash upgrade disabled: ubi (mtd${ubi}) is read-only"
+						return 1
+					fi
 					zte_zxboot_ubi_do_upgrade "$1" || {
 						v "ZTE ONU kernel1+UBI firmware flash failed"
 						return 1
 					}
 				fi
-			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$(find_mtd_index ubi)" ]; then
+			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$ubi" ]; then
+				k="$(find_mtd_index kernel)"
+				if ! zte_mtd_is_writeable "$k" || ! zte_mtd_is_writeable "$ubi"; then
+					v "flash upgrade disabled: target MTD partition is read-only"
+					return 1
+				fi
 				CI_KERNPART="kernel"
 				CI_UBIPART="ubi"
 				nand_do_upgrade "$1"

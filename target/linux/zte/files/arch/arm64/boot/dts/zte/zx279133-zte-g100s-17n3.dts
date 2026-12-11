@@ -288,10 +288,19 @@
 	status = "okay";
 };
 
+&msi0 {
+	status = "okay";
+};
+
+/* MT7993 sits on the 1x2-lane PCIe0 root complex (shared dual-lane SerDes). */
 &pcie0 {
+	num-lanes = <2>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_pins>, <&pcie1_pins>;
 	status = "okay";
 
 	pcie@0,0 {
+		device_type = "pci";
 		reg = <0x0000 0 0 0 0>;
 		#address-cells = <3>;
 		#size-cells = <2>;
@@ -307,6 +316,61 @@
 			 * to ROM mt7990_eeprom_2i5i.bin if unreadable.
 			 */
 			mediatek,eeprom-file = "mediatek/mt7996/g100s-17n3-eeprom.bin";
+		};
+	};
+};
+
+/*
+ * ZX279201 companion (chip_id 0x201d0000) on SSP0 CS0. The previous
+ * open-coded bridge driver auto-detected SPI mode 1 (CPHA=1) with 32-bit
+ * address/data frames on this board, i.e. two separate 4-byte CS cycles per
+ * register write -> spi-cpha + zte,split-write. Release p1-1 (gpio1.0) from
+ * ssp0_pins: it is the RTL8221B PHY reset on MDIO0.
+ */
+&ssp0_pins {
+	pins = "p1-0", "p1-2", "p1-3", "p1-4";
+};
+
+&ssp0 {
+	status = "okay";
+
+	zx279201: ethernet-switch@0 {
+		compatible = "zte,zx279201";
+		reg = <0>;
+		spi-max-frequency = <500000>;
+		spi-cpha;
+		zte,split-write;
+		zte,frame-gap-us = <12>;
+		phy-handle = <&rtl8221b>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* XMAC0: 10GBASE-R backbone to SoC XMAC0 (eth0 conduit). */
+			port@0 {
+				reg = <0>;
+				phy-mode = "10gbase-r";
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+				};
+			};
+
+			/* XMAC2: downstream FTTR mini-OLT (SFP cage), unsupported. */
+			port@2 {
+				reg = <2>;
+				phy-mode = "10gbase-r";
+				status = "disabled";
+			};
+
+			/* XMAC3: RTL8221B 2.5G RJ45 user port (lan1). */
+			zx201_lan: port@3 {
+				reg = <3>;
+				label = "lan1";
+				phy-mode = "2500base-x";
+				phy-handle = <&rtl8221b>;
+			};
 		};
 	};
 };
@@ -335,20 +399,22 @@
 	status = "disabled";
 };
 
+/*
+ * 2.5G lan1 (RTL8221B @ MDIO0 PHY1) hangs off ZX279201 XMAC3; SoC
+ * XMAC0/XPCS0/uni_serdes runs 10GBASE-R with hardware 0x0703 tagging
+ * (UNI57, PPU D-19/D-20 NPU offload) to companion XMAC0. MT7993 uses mt76
+ * (no WOE), so zte,woe-ext-desc-32b is not set.
+ */
 &nppt {
-	label = "lan1";
-	phy-handle = <&rtl8221b>;
-	/*
-	 * G100S-17N3 routes XMAC0/XPCS0 (10GBASE-R) through an onboard
-	 * ZX279201 ("HOL V2 mini-olt", chip_id 0x201d0000) companion ASIC on
-	 * SPI0 (0x14f05000):
-	 *  - 4-TPID 10G backbone mux: 0x0701 OMCI, 0x0702 FTTR ETH, 0x0703 lan1, 0x0704 lcbus
-	 *  - XMAC0 (0x090000) 10GBASE-R backbone <-> XMAC1 (0x0a0000) RTL8221B 2.5GbE (lan1)
-	 *  - Downstream FTTR P2MP GPON-SYM 2.5G/2.5G OLT MAC (0x030000) + PON SerDes (0x060000)
-	 *  - Internal SPI GPIOs (0x000038/0x00003c): pin 2 = PON_ABS_SFP, pin 6 = BOB_CHIP_RESET
-	 *  - Laser TXDisable: reg 0x004400 bit 0 (1 = OFF, default safe state)
-	 */
-	zte,zx279201-bridge;
+	label = "eth0";
+	zte,companion-port;
+	zte,companion-lan = <&zx201_lan>;
+	phy-mode = "10gbase-r";
+
+	fixed-link {
+		speed = <10000>;
+		full-duplex;
+	};
 };
 
 &direct_ge_ports {
@@ -381,6 +447,8 @@
 	/delete-property/ opsd-gpios;
 };
 
+/* 256 MiB G100P-17N3 variant (zx279133-zte-g100p-17n3-256m.dts) defines its own &spifc layout. */
+#ifndef G100_FLASH_256M
 /*
  * 512 MiB HeYangTek HYF4GQ4UAACBE SPI-NAND (ID c9:d4, 256 KiB PEB, 4 KiB page).
  * Do NOT set zte,strict-read-only (HYF4GQ4UAACBE has no check_read_only hook).
@@ -465,3 +533,4 @@
 		};
 	};
 };
+#endif /* G100_FLASH_256M */
