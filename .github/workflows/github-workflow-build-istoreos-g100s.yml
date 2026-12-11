@@ -1,4 +1,4 @@
-name: Build iStoreOS 25.12.6 for ZTE G100S-17N3 (464M Single-System)
+name: cp-Build iStoreOS 25.12.6 for ZTE G100S-17N3 (464M Single-System)
 
 on:
   workflow_dispatch:
