@@ -1,31 +1,31 @@
 msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
-"Project-Id-Version: luci-app-zte-pon 4.1.0\n"
+"Project-Id-Version: luci-app-zte-pon 4.0.0\n"
 "Language: zh_Hans\n"
 "MIME-Version: 1.0\n"
 "Content-Transfer-Encoding: 8bit\n"
 
 msgid "PON Management"
-msgstr "光猫管理"
+msgstr "光猫模块"
 
 msgid "PON Access"
-msgstr "光猫管理"
+msgstr "光猫模块"
 
 msgid "Optical Overview"
-msgstr "光路总览"
+msgstr "概览状态"
 
 msgid "Link & Optical"
-msgstr "光路总览"
+msgstr "概览状态"
 
 msgid "Auth & Settings"
-msgstr "认证与参数配置"
+msgstr "光猫配置"
 
 msgid "Parameters"
-msgstr "认证与参数配置"
+msgstr "光猫配置"
 
 msgid "Diagnostics & Backup"
-msgstr "日志与备份"
+msgstr "诊断维护"
 
 msgid "Invalid JSON response from zte-pon-mgr %s"
 msgstr "光猫管理后端 (%s) 返回了无效的 JSON 数据"

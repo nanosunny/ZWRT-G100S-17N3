@@ -4,7 +4,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=zte-core
 PKG_VERSION:=1.3
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_LICENSE:=GPL-2.0-only
 
 PKG_CONFIG_DEPENDS := \
@@ -30,7 +30,7 @@ define Package/zte-core/description
   Unified C11 multi-call control binary (/usr/sbin/zte-core) driving
   /dev/zx279133-ctl and /dev/zte-pon with per-board Kconfig isolation
   across NPU QoS, WAN topology sync, Smart SQM v5 / ZOAF v2 / MAC telemetry,
-  PON ONU stack, and SR1010 firmware slot tools.
+  PON ONU stack, SeqLock mmap telemetry, and SR1010 firmware slot tools.
 endef
 
 ZTE_CORE_ENABLE_PON := $(if $(CONFIG_PACKAGE_zte-pon-tools),1,0)

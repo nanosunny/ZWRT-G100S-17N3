@@ -1,162 +1,157 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* ZTE G100S-17N3 光猫模块 — RewampUI Paper-on-Tray 视觉体系 (scoped to .zont-page) */
+/* ZTE G100S-17N3 光猫模块 v4.0 — Pure White Precision Instrument UI (scoped to .zont-page) */
 
 .zont-page {
-	--rw-tray: #f0f0f2;
-	--rw-card: #ffffff;
-	--rw-soft: #f7f7f8;
-	--rw-elevated: #ececef;
-	--rw-border: rgba(0, 0, 0, 0.065);
-	--rw-border-strong: rgba(0, 0, 0, 0.12);
-	--rw-shadow-tray: inset 0 1px 2px rgba(0, 0, 0, 0.045);
-	--rw-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px rgba(0, 0, 0, 0.04);
-	--rw-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.04), 0 14px 32px rgba(0, 0, 0, 0.065);
-	--rw-shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.08);
-	--rw-ink: #171717;
-	--rw-ink-2: #525252;
-	--rw-ink-muted: #7a7a82;
-	--rw-lilac: #9578ba;
-	--rw-lilac-hover: #8365aa;
-	--rw-lilac-soft: #eeeaf7;
-	--rw-lilac-border: #d8cee9;
-	--rw-aurora: linear-gradient(125deg, #ede5f8 0%, #f6e7e6 50%, #e1ecfc 100%);
-	--rw-glass: rgba(255, 255, 255, 0.82);
-	--rw-ok: #15803d;
-	--rw-ok-dot: #10b981;
-	--rw-ok-soft: #ecfdf5;
-	--rw-ok-border: #bbf7d0;
-	--rw-warn: #a16207;
-	--rw-warn-dot: #f59e0b;
-	--rw-warn-soft: #fefce8;
-	--rw-warn-border: #fde68a;
-	--rw-err: #b91c1c;
-	--rw-err-dot: #ef4444;
-	--rw-err-soft: #fef2f2;
-	--rw-err-border: #fecaca;
-	--rw-info: #4338ca;
-	--rw-info-soft: #eef2ff;
-	--rw-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
-	--rw-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	--zp-canvas: #fafafa;
+	--zp-card: #ffffff;
+	--zp-subtle: #f4f4f5;
+	--zp-muted-bg: #ededf0;
+	--zp-border: #e5e7eb;
+	--zp-border-strong: #d4d4d8;
+	--zp-ink: #111827;
+	--zp-ink-2: #374151;
+	--zp-muted: #6b7280;
+	--zp-faint: #9ca3af;
+	--zp-accent: #111827;
+	--zp-accent-fg: #ffffff;
+	--zp-2g5: #0284c7;
+	--zp-2g5-soft: #f0f9ff;
+	--zp-2g5-border: #bae6fd;
+	--zp-ok: #15803d;
+	--zp-ok-dot: #10b981;
+	--zp-ok-soft: #f0fdf4;
+	--zp-ok-border: #bbf7d0;
+	--zp-warn: #b45309;
+	--zp-warn-dot: #f59e0b;
+	--zp-warn-soft: #fffbeb;
+	--zp-warn-border: #fde68a;
+	--zp-err: #b91c1c;
+	--zp-err-dot: #ef4444;
+	--zp-err-soft: #fef2f2;
+	--zp-err-border: #fecaca;
+	--zp-info: #0369a1;
+	--zp-info-soft: #f0f9ff;
+	--zp-info-border: #bae6fd;
+	--zp-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+	--zp-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Helvetica Neue", sans-serif;
+	--zp-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-	font-family: var(--rw-font);
-	color: var(--rw-ink);
-	background: var(--rw-tray);
-	border: 1px solid var(--rw-border);
-	border-radius: 26px;
-	box-shadow: var(--rw-shadow-tray);
-	padding: 18px;
+	font-family: var(--zp-font);
+	color: var(--zp-ink);
+	background: var(--zp-canvas);
+	border: 1px solid var(--zp-border);
+	border-radius: 16px;
+	padding: 16px;
 	margin-bottom: 18px;
 	-webkit-font-smoothing: antialiased;
 }
 
-/* Strictly follow Argon mode: never switch to dark when body[theme="light"] */
 @media (prefers-color-scheme: dark) {
 	body[theme="normal"] .zont-page {
-		--rw-tray: #111015;
-		--rw-card: #191720;
-		--rw-soft: #211e2a;
-		--rw-elevated: #2a2635;
-		--rw-border: rgba(255, 255, 255, 0.08);
-		--rw-border-strong: rgba(255, 255, 255, 0.16);
-		--rw-shadow-tray: inset 0 1px 2px rgba(0, 0, 0, 0.45);
-		--rw-shadow-card: 0 2px 14px rgba(0, 0, 0, 0.32);
-		--rw-shadow-hover: 0 8px 28px rgba(0, 0, 0, 0.45);
-		--rw-shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.35);
-		--rw-ink: #f3f2f7;
-		--rw-ink-2: #b9b5c6;
-		--rw-ink-muted: #8a8599;
-		--rw-lilac: #a78bce;
-		--rw-lilac-hover: #b89ee0;
-		--rw-lilac-soft: rgba(167, 139, 206, 0.16);
-		--rw-lilac-border: rgba(167, 139, 206, 0.32);
-		--rw-aurora: linear-gradient(125deg, rgba(149, 120, 186, 0.24) 0%, rgba(190, 132, 148, 0.16) 52%, rgba(114, 152, 214, 0.22) 100%);
-		--rw-glass: rgba(25, 23, 32, 0.78);
-		--rw-ok: #6ee7b7;
-		--rw-ok-dot: #34d399;
-		--rw-ok-soft: rgba(16, 185, 129, 0.15);
-		--rw-ok-border: rgba(52, 211, 153, 0.32);
-		--rw-warn: #fde047;
-		--rw-warn-dot: #fbbf24;
-		--rw-warn-soft: rgba(245, 158, 11, 0.15);
-		--rw-warn-border: rgba(251, 191, 36, 0.32);
-		--rw-err: #fca5a5;
-		--rw-err-dot: #f87171;
-		--rw-err-soft: rgba(239, 68, 68, 0.15);
-		--rw-err-border: rgba(248, 113, 113, 0.32);
-		--rw-info: #c4b5fd;
-		--rw-info-soft: rgba(167, 139, 206, 0.18);
+		--zp-canvas: #0c0d10;
+		--zp-card: #14161b;
+		--zp-subtle: #1b1e24;
+		--zp-muted-bg: #252932;
+		--zp-border: rgba(255, 255, 255, 0.085);
+		--zp-border-strong: rgba(255, 255, 255, 0.16);
+		--zp-ink: #f3f4f6;
+		--zp-ink-2: #d1d5db;
+		--zp-muted: #9ca3af;
+		--zp-faint: #6b7280;
+		--zp-accent: #f3f4f6;
+		--zp-accent-fg: #111827;
+		--zp-2g5: #38bdf8;
+		--zp-2g5-soft: rgba(56, 189, 248, 0.12);
+		--zp-2g5-border: rgba(56, 189, 248, 0.3);
+		--zp-ok: #4ade80;
+		--zp-ok-dot: #22c55e;
+		--zp-ok-soft: rgba(34, 197, 94, 0.12);
+		--zp-ok-border: rgba(34, 197, 94, 0.28);
+		--zp-warn: #fbbf24;
+		--zp-warn-dot: #f59e0b;
+		--zp-warn-soft: rgba(245, 158, 11, 0.12);
+		--zp-warn-border: rgba(245, 158, 11, 0.28);
+		--zp-err: #f87171;
+		--zp-err-dot: #ef4444;
+		--zp-err-soft: rgba(239, 68, 68, 0.12);
+		--zp-err-border: rgba(239, 68, 68, 0.28);
+		--zp-info: #38bdf8;
+		--zp-info-soft: rgba(56, 189, 248, 0.12);
+		--zp-info-border: rgba(56, 189, 248, 0.28);
+		--zp-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 	}
 }
 
 body[theme="dark"] .zont-page,
 body[data-quickstart-theme="dark"] .zont-page,
 [data-darkmode="true"] .zont-page {
-	--rw-tray: #111015;
-	--rw-card: #191720;
-	--rw-soft: #211e2a;
-	--rw-elevated: #2a2635;
-	--rw-border: rgba(255, 255, 255, 0.08);
-	--rw-border-strong: rgba(255, 255, 255, 0.16);
-	--rw-shadow-tray: inset 0 1px 2px rgba(0, 0, 0, 0.45);
-	--rw-shadow-card: 0 2px 14px rgba(0, 0, 0, 0.32);
-	--rw-shadow-hover: 0 8px 28px rgba(0, 0, 0, 0.45);
-	--rw-shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.35);
-	--rw-ink: #f3f2f7;
-	--rw-ink-2: #b9b5c6;
-	--rw-ink-muted: #8a8599;
-	--rw-lilac: #a78bce;
-	--rw-lilac-hover: #b89ee0;
-	--rw-lilac-soft: rgba(167, 139, 206, 0.16);
-	--rw-lilac-border: rgba(167, 139, 206, 0.32);
-	--rw-aurora: linear-gradient(125deg, rgba(149, 120, 186, 0.24) 0%, rgba(190, 132, 148, 0.16) 52%, rgba(114, 152, 214, 0.22) 100%);
-	--rw-glass: rgba(25, 23, 32, 0.78);
-	--rw-ok: #6ee7b7;
-	--rw-ok-dot: #34d399;
-	--rw-ok-soft: rgba(16, 185, 129, 0.15);
-	--rw-ok-border: rgba(52, 211, 153, 0.32);
-	--rw-warn: #fde047;
-	--rw-warn-dot: #fbbf24;
-	--rw-warn-soft: rgba(245, 158, 11, 0.15);
-	--rw-warn-border: rgba(251, 191, 36, 0.32);
-	--rw-err: #fca5a5;
-	--rw-err-dot: #f87171;
-	--rw-err-soft: rgba(239, 68, 68, 0.15);
-	--rw-err-border: rgba(248, 113, 113, 0.32);
-	--rw-info: #c4b5fd;
-	--rw-info-soft: rgba(167, 139, 206, 0.18);
+	--zp-canvas: #0c0d10;
+	--zp-card: #14161b;
+	--zp-subtle: #1b1e24;
+	--zp-muted-bg: #252932;
+	--zp-border: rgba(255, 255, 255, 0.085);
+	--zp-border-strong: rgba(255, 255, 255, 0.16);
+	--zp-ink: #f3f4f6;
+	--zp-ink-2: #d1d5db;
+	--zp-muted: #9ca3af;
+	--zp-faint: #6b7280;
+	--zp-accent: #f3f4f6;
+	--zp-accent-fg: #111827;
+	--zp-2g5: #38bdf8;
+	--zp-2g5-soft: rgba(56, 189, 248, 0.12);
+	--zp-2g5-border: rgba(56, 189, 248, 0.3);
+	--zp-ok: #4ade80;
+	--zp-ok-dot: #22c55e;
+	--zp-ok-soft: rgba(34, 197, 94, 0.12);
+	--zp-ok-border: rgba(34, 197, 94, 0.28);
+	--zp-warn: #fbbf24;
+	--zp-warn-dot: #f59e0b;
+	--zp-warn-soft: rgba(245, 158, 11, 0.12);
+	--zp-warn-border: rgba(245, 158, 11, 0.28);
+	--zp-err: #f87171;
+	--zp-err-dot: #ef4444;
+	--zp-err-soft: rgba(239, 68, 68, 0.12);
+	--zp-err-border: rgba(239, 68, 68, 0.28);
+	--zp-info: #38bdf8;
+	--zp-info-soft: rgba(56, 189, 248, 0.12);
+	--zp-info-border: rgba(56, 189, 248, 0.28);
+	--zp-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
-/* ============================================================================
- * Top Header Sheet (Paper-on-Tray with Editorial Kicker & Pill CTAs)
- * ============================================================================ */
+.zont-mono, .zont-num {
+	font-family: var(--zp-mono);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Header Bar */
 .zont-header {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
-	gap: 14px 18px;
-	padding: 18px 22px;
-	margin-bottom: 14px;
-	background: var(--rw-card);
-	border: 1px solid var(--rw-border);
-	border-radius: 20px;
-	box-shadow: var(--rw-shadow-card);
+	gap: 12px 16px;
+	padding: 16px 20px;
+	margin-bottom: 12px;
+	background: var(--zp-card);
+	border: 1px solid var(--zp-border);
+	border-radius: 12px;
+	box-shadow: var(--zp-shadow);
 }
 
 .zont-header-left {
 	display: flex;
 	align-items: center;
-	gap: 14px;
+	gap: 13px;
 	min-width: 0;
 }
 
 .zont-header-icon {
-	width: 44px;
-	height: 44px;
-	border-radius: 14px;
-	background: var(--rw-aurora);
-	border: 1px solid var(--rw-border);
-	color: var(--rw-ink);
+	width: 38px;
+	height: 38px;
+	border-radius: 10px;
+	background: var(--zp-subtle);
+	border: 1px solid var(--zp-border);
+	color: var(--zp-ink);
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -164,34 +159,34 @@ body[data-quickstart-theme="dark"] .zont-page,
 }
 
 .zont-kicker {
-	font-family: var(--rw-mono);
+	font-family: var(--zp-mono);
 	font-size: 10.5px;
 	font-weight: 600;
-	letter-spacing: 0.1em;
+	letter-spacing: 0.08em;
 	text-transform: uppercase;
-	color: var(--rw-ink-muted);
+	color: var(--zp-muted);
 	line-height: 1.2;
-	margin-bottom: 3px;
+	margin-bottom: 2px;
 }
 
 .zont-header-title {
 	margin: 0 !important;
 	padding: 0 !important;
-	font-size: 20px !important;
-	font-weight: 700 !important;
-	letter-spacing: -0.025em !important;
-	color: var(--rw-ink) !important;
+	font-size: 18px !important;
+	font-weight: 650 !important;
+	letter-spacing: -0.02em !important;
+	color: var(--zp-ink) !important;
 	background: transparent !important;
-	box-shadow: none !important;
 	border: 0 !important;
-	line-height: 1.2 !important;
+	box-shadow: none !important;
+	line-height: 1.25 !important;
 }
 
 .zont-header-sub {
-	margin-top: 3px;
-	font-size: 12.5px;
-	color: var(--rw-ink-muted);
-	line-height: 1.45;
+	margin-top: 2px;
+	font-size: 12px;
+	color: var(--zp-muted);
+	line-height: 1.4;
 }
 
 .zont-header-right {
@@ -201,112 +196,88 @@ body[data-quickstart-theme="dark"] .zont-page,
 	gap: 8px;
 }
 
-/* RewampUI Signature Pill CTA Buttons (with circular inner arrow badge) */
-.zont-pill-cta {
+/* Crisp Minimalist Buttons & Status Pills */
+.zont-pill {
 	display: inline-flex;
 	align-items: center;
-	gap: 9px;
-	padding: 4px 5px 4px 15px;
+	gap: 6px;
+	padding: 4px 10px;
 	border-radius: 9999px;
-	font-size: 12.5px;
-	font-weight: 600;
+	font-size: 11.5px;
+	font-weight: 550;
+	line-height: 1.3;
+	background: var(--zp-subtle);
+	color: var(--zp-ink-2);
+	border: 1px solid var(--zp-border);
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.zont-pill.is-ok { background: var(--zp-ok-soft); color: var(--zp-ok); border-color: var(--zp-ok-border); }
+.zont-pill.is-warn { background: var(--zp-warn-soft); color: var(--zp-warn); border-color: var(--zp-warn-border); }
+.zont-pill.is-err { background: var(--zp-err-soft); color: var(--zp-err); border-color: var(--zp-err-border); }
+.zont-pill.is-info, .zont-pill.is-accent { background: var(--zp-info-soft); color: var(--zp-info); border-color: var(--zp-info-border); }
+
+.zont-dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: currentColor;
+	flex: none;
+}
+
+.zont-pill.is-ok .zont-dot { background: var(--zp-ok-dot); }
+.zont-pill.is-warn .zont-dot { background: var(--zp-warn-dot); }
+.zont-pill.is-err .zont-dot { background: var(--zp-err-dot); }
+
+.zont-pill-cta, .zont-btn-outline {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 12px;
+	border-radius: 8px;
+	font-size: 12px;
+	font-weight: 550;
 	text-decoration: none !important;
 	cursor: pointer;
-	border: 1px solid transparent;
-	line-height: 1;
-	transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, box-shadow 0.18s ease;
-	box-shadow: var(--rw-shadow-pill);
+	line-height: 1.2;
+	border: 1px solid var(--zp-border-strong) !important;
+	background: var(--zp-card) !important;
+	color: var(--zp-ink) !important;
+	transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.zont-pill-cta:hover {
-	transform: translateY(-1px);
-	box-shadow: var(--rw-shadow-hover);
-}
-
-.zont-pill-cta.is-lilac {
-	background: var(--rw-lilac) !important;
-	color: #ffffff !important;
-}
-
-.zont-pill-cta.is-lilac:hover {
-	background: var(--rw-lilac-hover) !important;
-	color: #ffffff !important;
+.zont-pill-cta:hover, .zont-btn-outline:hover {
+	background: var(--zp-subtle) !important;
+	border-color: var(--zp-ink) !important;
 }
 
 .zont-pill-cta.is-dark {
-	background: var(--rw-ink) !important;
-	color: var(--rw-card) !important;
+	background: var(--zp-accent) !important;
+	color: var(--zp-accent-fg) !important;
+	border-color: var(--zp-accent) !important;
 }
 
 .zont-pill-cta.is-dark:hover {
 	opacity: 0.9;
 }
 
-.zont-pill-cta-orb {
-	width: 24px;
-	height: 24px;
-	border-radius: 50%;
-	background: #ffffff;
-	color: var(--rw-lilac);
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	flex: none;
-}
-
-.zont-pill-cta.is-dark .zont-pill-cta-orb {
-	background: var(--rw-lilac);
-	color: #ffffff;
-}
-
-.zont-btn-outline {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 5px;
-	padding: 6px 14px;
-	font-size: 12.5px;
-	font-weight: 500;
-	border-radius: 9999px;
-	border: 1px solid var(--rw-border-strong) !important;
-	color: var(--rw-ink) !important;
-	background: var(--rw-card) !important;
-	cursor: pointer;
-	text-decoration: none !important;
-	line-height: 1.3;
-	transition: background 0.18s, border-color 0.18s, transform 0.18s;
-}
-
-.zont-btn-outline:hover {
-	background: var(--rw-soft) !important;
-	border-color: var(--rw-lilac) !important;
-	color: var(--rw-lilac) !important;
-	transform: translateY(-1px);
-}
-
-/* ============================================================================
- * Bento Grid & Floating Paper Cards
- * ============================================================================ */
+/* Grid & Cards */
 .zont-grid-2 {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 14px;
-	margin-bottom: 14px;
+	gap: 12px;
+	margin-bottom: 12px;
 }
 
 .zont-card {
-	background: var(--rw-card);
-	border: 1px solid var(--rw-border);
-	border-radius: 20px;
-	box-shadow: var(--rw-shadow-card);
-	padding: 20px 22px;
-	margin-bottom: 14px;
-	color: var(--rw-ink);
-	transition: box-shadow 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.zont-card:hover {
-	box-shadow: var(--rw-shadow-hover);
+	background: var(--zp-card);
+	border: 1px solid var(--zp-border);
+	border-radius: 12px;
+	box-shadow: var(--zp-shadow);
+	padding: 18px 20px;
+	margin-bottom: 12px;
 }
 
 .zont-grid-2 > .zont-card {
@@ -319,7 +290,7 @@ body[data-quickstart-theme="dark"] .zont-page,
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px 12px;
-	margin-bottom: 16px;
+	margin-bottom: 14px;
 }
 
 .zont-card-head-left {
@@ -331,21 +302,19 @@ body[data-quickstart-theme="dark"] .zont-page,
 .zont-card-title {
 	display: inline-flex;
 	align-items: center;
-	gap: 8px;
-	font-size: 15px !important;
+	gap: 7px;
+	font-size: 14.5px !important;
 	font-weight: 650 !important;
-	letter-spacing: -0.015em !important;
-	color: var(--rw-ink) !important;
+	color: var(--zp-ink) !important;
 	margin: 0 !important;
 	padding: 0 !important;
 	border: 0 !important;
 	background: transparent !important;
 	box-shadow: none !important;
-	line-height: 1.3 !important;
 }
 
 .zont-card-title svg {
-	color: var(--rw-lilac);
+	color: var(--zp-muted);
 	flex: none;
 }
 
@@ -355,192 +324,308 @@ body[data-quickstart-theme="dark"] .zont-page,
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px 12px;
-	margin-top: 16px;
-	padding-top: 12px;
-	border-top: 1px solid var(--rw-border);
+	margin-top: 14px;
+	padding-top: 11px;
+	border-top: 1px solid var(--zp-border);
 	font-size: 11.5px;
-	color: var(--rw-ink-muted);
+	color: var(--zp-muted);
 }
 
-/* ============================================================================
- * Refined Status Pills
- * ============================================================================ */
-.zont-pill {
-	display: inline-flex;
+/* 1:1 G100S-17N3 Rear Chassis Port Matrix */
+.zont-chassis {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	gap: 8px;
+}
+
+.zont-port {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	padding: 11px 10px 10px;
+	border-radius: 10px;
+	background: var(--zp-subtle);
+	border: 1px solid var(--zp-border);
+	cursor: pointer;
+	text-align: left;
+	transition: border-color 0.15s ease, background 0.15s ease;
+	min-width: 0;
+}
+
+.zont-port:hover {
+	border-color: var(--zp-border-strong);
+	background: var(--zp-card);
+}
+
+.zont-port.is-up {
+	background: var(--zp-card);
+	border-color: var(--zp-border-strong);
+}
+
+.zont-port.is-2g5.is-up {
+	border-color: var(--zp-2g5-border);
+	background: var(--zp-2g5-soft);
+}
+
+.zont-port.is-selected {
+	outline: 2px solid var(--zp-ink);
+	outline-offset: -1px;
+}
+
+.zont-port-top {
+	display: flex;
 	align-items: center;
-	gap: 6px;
-	padding: 4px 11px;
-	border-radius: 9999px;
-	font-size: 12px;
-	font-weight: 500;
-	line-height: 1.35;
-	background: var(--rw-soft);
-	color: var(--rw-ink-2);
-	border: 1px solid var(--rw-border);
-	white-space: nowrap;
+	justify-content: space-between;
+	gap: 4px;
+	margin-bottom: 8px;
 }
 
-.zont-pill.is-ok {
-	background: var(--rw-ok-soft);
-	color: var(--rw-ok);
-	border-color: var(--rw-ok-border);
+.zont-port-tag {
+	font-family: var(--zp-mono);
+	font-size: 10px;
+	font-weight: 600;
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: var(--zp-muted-bg);
+	color: var(--zp-muted);
 }
 
-.zont-pill.is-warn {
-	background: var(--rw-warn-soft);
-	color: var(--rw-warn);
-	border-color: var(--rw-warn-border);
+.zont-port.is-2g5 .zont-port-tag {
+	background: var(--zp-2g5);
+	color: #ffffff;
 }
 
-.zont-pill.is-err {
-	background: var(--rw-err-soft);
-	color: var(--rw-err);
-	border-color: var(--rw-err-border);
-}
-
-.zont-pill.is-info {
-	background: var(--rw-info-soft);
-	color: var(--rw-info);
-	border-color: transparent;
-}
-
-.zont-pill.is-accent {
-	background: var(--rw-lilac-soft);
-	color: var(--rw-lilac);
-	border-color: var(--rw-lilac-border);
-}
-
-.zont-pill.is-glass {
-	background: var(--rw-glass);
-	backdrop-filter: blur(12px);
-	-webkit-backdrop-filter: blur(12px);
-	color: var(--rw-ink);
-	border: 1px solid rgba(255, 255, 255, 0.65);
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
-}
-
-.zont-dot {
-	display: inline-block;
+.zont-port-led {
 	width: 7px;
 	height: 7px;
 	border-radius: 50%;
-	background: currentColor;
-	flex: none;
+	background: var(--zp-faint);
+	opacity: 0.45;
 }
 
-.zont-pill.is-ok .zont-dot { background: var(--rw-ok-dot); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
-.zont-pill.is-warn .zont-dot { background: var(--rw-warn-dot); }
-.zont-pill.is-err .zont-dot { background: var(--rw-err-dot); }
+.zont-port.is-up .zont-port-led {
+	background: var(--zp-ok-dot);
+	opacity: 1;
+}
 
-/* ============================================================================
- * RewampUI Folder-Aurora Hero Block (Primary Optical State)
- * ============================================================================ */
-.zont-aurora-hero {
+.zont-port.is-standby .zont-port-led {
+	background: var(--zp-info);
+	opacity: 0.85;
+}
+
+.zont-port-socket {
+	height: 28px;
+	border-radius: 6px;
+	border: 1.5px solid var(--zp-border-strong);
+	background: var(--zp-canvas);
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding: 16px 18px;
-	border-radius: 16px;
-	background: var(--rw-aurora);
-	border: 1px solid var(--rw-border);
-	margin-bottom: 14px;
+	justify-content: center;
+	color: var(--zp-muted);
+	margin-bottom: 8px;
 }
 
-.zont-hero-main {
-	font-size: 19px;
+.zont-port.is-up .zont-port-socket {
+	color: var(--zp-ink);
+	border-color: var(--zp-ink-2);
+}
+
+.zont-port.is-2g5.is-up .zont-port-socket {
+	color: var(--zp-2g5);
+	border-color: var(--zp-2g5);
+}
+
+.zont-port-name {
+	font-family: var(--zp-mono);
+	font-size: 12px;
 	font-weight: 700;
-	letter-spacing: -0.02em;
-	color: var(--rw-ink);
-	line-height: 1.25;
+	color: var(--zp-ink);
+	line-height: 1.2;
 }
 
-.zont-hero-sub {
-	font-size: 12.5px;
-	color: var(--rw-ink-2);
-	margin-top: 3px;
-}
-
-/* Soft Inset Fact Tiles (RewampUI Doc Feature Card Style) */
-.zont-facts {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 10px;
-}
-
-.zont-fact {
-	padding: 12px 14px;
-	background: var(--rw-soft);
-	border: 1px solid var(--rw-border);
-	border-radius: 14px;
-	min-width: 0;
-	transition: background 0.18s ease, border-color 0.18s ease;
-}
-
-.zont-fact:hover {
-	background: var(--rw-card);
-	border-color: var(--rw-lilac-border);
-}
-
-.zont-fact-label {
-	font-family: var(--rw-mono);
+.zont-port-rate {
+	font-family: var(--zp-mono);
 	font-size: 10.5px;
-	font-weight: 600;
-	letter-spacing: 0.04em;
-	color: var(--rw-ink-muted);
-	margin-bottom: 5px;
-}
-
-.zont-fact-val {
-	font-size: 15px;
-	font-weight: 700;
-	letter-spacing: -0.015em;
-	color: var(--rw-ink);
+	color: var(--zp-muted);
+	margin-top: 2px;
+	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
 
-/* ============================================================================
- * Architectural Hairline Meters (5px Sleek Progress Bars)
- * ============================================================================ */
+.zont-port.is-up .zont-port-rate {
+	color: var(--zp-ok);
+	font-weight: 600;
+}
+
+.zont-port-bps {
+	margin-top: 6px;
+	padding-top: 5px;
+	border-top: 1px dashed var(--zp-border);
+	font-family: var(--zp-mono);
+	font-size: 10px;
+	color: var(--zp-muted);
+	line-height: 1.35;
+	font-variant-numeric: tabular-nums;
+}
+
+.zont-port-inspector {
+	margin-top: 10px;
+	padding: 10px 14px;
+	border-radius: 8px;
+	background: var(--zp-subtle);
+	border: 1px solid var(--zp-border);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 16px;
+	font-size: 12px;
+}
+
+/* Optical Horizon Ruler & 60s Sparkline */
+.zont-opt-hero {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 8px;
+	margin-bottom: 14px;
+}
+
+.zont-stat-box {
+	padding: 10px 12px;
+	border-radius: 8px;
+	background: var(--zp-subtle);
+	border: 1px solid var(--zp-border);
+	min-width: 0;
+}
+
+.zont-stat-k {
+	font-family: var(--zp-mono);
+	font-size: 10px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	color: var(--zp-muted);
+	text-transform: uppercase;
+	margin-bottom: 4px;
+}
+
+.zont-stat-v {
+	font-family: var(--zp-mono);
+	font-size: 15.5px;
+	font-weight: 700;
+	color: var(--zp-ink);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.zont-ruler-wrap {
+	padding: 12px 14px;
+	border-radius: 10px;
+	border: 1px solid var(--zp-border);
+	background: var(--zp-subtle);
+	margin-bottom: 12px;
+}
+
+.zont-ruler-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+	font-size: 12px;
+}
+
+.zont-ruler-bar {
+	position: relative;
+	height: 8px;
+	border-radius: 9999px;
+	background: linear-gradient(90deg,
+		#fca5a5 0%, #fca5a5 14.8%,
+		#fde68a 14.8%, #fde68a 18.5%,
+		#86efac 18.5%, #86efac 88.9%,
+		#fde68a 88.9%, #fde68a 96.3%,
+		#fca5a5 96.3%, #fca5a5 100%);
+}
+
+.zont-ruler-needle {
+	position: absolute;
+	top: -4px;
+	left: 0;
+	width: 3px;
+	height: 16px;
+	margin-left: -1.5px;
+	border-radius: 2px;
+	background: var(--zp-ink);
+	box-shadow: 0 0 0 2px var(--zp-card);
+	will-change: transform;
+	transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zont-ruler-ticks {
+	display: flex;
+	justify-content: space-between;
+	margin-top: 6px;
+	font-family: var(--zp-mono);
+	font-size: 10px;
+	color: var(--zp-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.zont-spark-box {
+	position: relative;
+	border: 1px solid var(--zp-border);
+	border-radius: 10px;
+	padding: 10px 12px 8px;
+	background: var(--zp-card);
+}
+
+.zont-spark-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 11.5px;
+	color: var(--zp-muted);
+	margin-bottom: 4px;
+}
+
+.zont-spark-svg {
+	display: block;
+	width: 100%;
+	height: 58px;
+	overflow: visible;
+	cursor: crosshair;
+}
+
+/* Hairline Progress Meters */
 .zont-meters {
 	display: flex;
 	flex-direction: column;
-	gap: 13px;
+	gap: 11px;
 }
 
 .zont-meter-row {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 5px;
 }
 
 .zont-meter-head {
 	display: flex;
 	align-items: baseline;
 	justify-content: space-between;
-	gap: 8px;
-	font-size: 12.5px;
+	font-size: 12px;
 }
 
-.zont-meter-label {
-	color: var(--rw-ink-2);
-	font-weight: 500;
-}
-
-.zont-meter-val {
-	font-family: var(--rw-mono);
-	font-weight: 600;
-	color: var(--rw-ink);
-	font-size: 12.5px;
-}
+.zont-meter-label { color: var(--zp-ink-2); font-weight: 500; }
+.zont-meter-val { font-family: var(--zp-mono); font-weight: 600; font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .zont-meter-track {
 	height: 5px;
 	width: 100%;
-	background: var(--rw-elevated);
+	background: var(--zp-muted-bg);
 	border-radius: 9999px;
 	overflow: hidden;
 }
@@ -548,129 +633,23 @@ body[data-quickstart-theme="dark"] .zont-page,
 .zont-meter-fill {
 	height: 100%;
 	border-radius: 9999px;
-	background: var(--rw-lilac);
-	transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+	background: var(--zp-ink);
+	transition: width 0.3s ease;
 }
 
-.zont-meter-fill.is-ok { background: var(--rw-ok-dot); }
-.zont-meter-fill.is-warn { background: var(--rw-warn-dot); }
-.zont-meter-fill.is-err { background: var(--rw-err-dot); }
-.zont-meter-fill.is-blue { background: var(--rw-ink); opacity: 0.72; }
+.zont-meter-fill.is-ok { background: var(--zp-ok-dot); }
+.zont-meter-fill.is-warn { background: var(--zp-warn-dot); }
+.zont-meter-fill.is-err { background: var(--zp-err-dot); }
+.zont-meter-fill.is-blue { background: var(--zp-2g5); }
 
 .zont-meter-hint {
-	font-size: 11px;
-	color: var(--rw-ink-muted);
 	display: flex;
 	justify-content: space-between;
-	gap: 8px;
-}
-
-/* ============================================================================
- * Visual Physical Port Grid (6 Tactile Paper Tiles)
- * ============================================================================ */
-.zont-ports-grid {
-	display: grid;
-	grid-template-columns: repeat(6, minmax(0, 1fr));
-	gap: 10px;
-}
-
-.zont-port-tile {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	text-align: center;
-	padding: 14px 10px 12px;
-	border-radius: 16px;
-	background: var(--rw-soft);
-	border: 1px solid var(--rw-border);
-	transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s, box-shadow 0.2s, background 0.2s;
-}
-
-.zont-port-tile:hover {
-	transform: translateY(-2px);
-	border-color: var(--rw-border-strong);
-}
-
-.zont-port-tile.is-up {
-	background: var(--rw-card);
-	border-color: var(--rw-ok-border);
-	box-shadow: 0 4px 16px rgba(16, 185, 129, 0.08);
-}
-
-.zont-port-icon {
-	width: 40px;
-	height: 34px;
-	border-radius: 10px;
-	background: var(--rw-elevated);
-	color: var(--rw-ink-muted);
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	margin-bottom: 9px;
-}
-
-.zont-port-tile.is-up .zont-port-icon {
-	background: var(--rw-ok-soft);
-	color: var(--rw-ok);
-}
-
-.zont-port-name {
-	font-family: var(--rw-mono);
-	font-size: 13px;
-	font-weight: 700;
-	color: var(--rw-ink);
-	letter-spacing: -0.01em;
-}
-
-.zont-port-role {
 	font-size: 11px;
-	color: var(--rw-ink-muted);
-	margin-top: 2px;
+	color: var(--zp-muted);
 }
 
-.zont-port-cap {
-	display: inline-block;
-	margin-top: 5px;
-	padding: 2px 7px;
-	border-radius: 9999px;
-	font-family: var(--rw-mono);
-	font-size: 10px;
-	font-weight: 600;
-	background: var(--rw-elevated);
-	color: var(--rw-ink-2);
-}
-
-.zont-port-cap.is-high {
-	background: var(--rw-lilac-soft);
-	color: var(--rw-lilac);
-}
-
-.zont-port-speed {
-	margin-top: 8px;
-	font-size: 11px;
-	font-weight: 600;
-	padding: 3px 9px;
-	border-radius: 9999px;
-	background: var(--rw-elevated);
-	color: var(--rw-ink-muted);
-}
-
-.zont-port-tile.is-up .zont-port-speed {
-	background: var(--rw-ok-soft);
-	color: var(--rw-ok);
-}
-
-.zont-port-traffic {
-	margin-top: 7px;
-	font-family: var(--rw-mono);
-	font-size: 10.5px;
-	color: var(--rw-ink-muted);
-	line-height: 1.4;
-}
-
-/* ============================================================================
- * Clean Editorial Key-Value List
- * ============================================================================ */
+/* Key-Value List & Collapsible Protocol Drawer */
 .zont-kv-list {
 	display: flex;
 	flex-direction: column;
@@ -681,79 +660,169 @@ body[data-quickstart-theme="dark"] .zont-page,
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	padding: 10px 2px;
-	border-bottom: 1px solid var(--rw-border);
-	font-size: 13px;
+	padding: 8px 2px;
+	border-bottom: 1px solid var(--zp-border);
+	font-size: 12.5px;
 }
 
 .zont-kv-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .zont-kv-row:first-child { padding-top: 0; }
+.zont-kv-k { color: var(--zp-muted); flex: none; }
+.zont-kv-v { color: var(--zp-ink); font-weight: 500; text-align: right; word-break: break-all; }
 
-.zont-kv-k {
-	color: var(--rw-ink-muted);
-	flex: none;
+.zont-drawer {
+	background: var(--zp-card);
+	border: 1px solid var(--zp-border);
+	border-radius: 12px;
+	overflow: hidden;
+	margin-bottom: 12px;
 }
 
-.zont-kv-v {
-	color: var(--rw-ink);
-	font-weight: 500;
-	text-align: right;
-	word-break: break-all;
+.zont-drawer > summary {
+	list-style: none;
+	cursor: pointer;
+	padding: 13px 18px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--zp-ink);
+	user-select: none;
 }
 
-/* ============================================================================
- * Action Rows & Nested Console Tray (Diagnostics)
- * ============================================================================ */
+.zont-drawer > summary::-webkit-details-marker { display: none; }
+.zont-drawer[open] > summary { border-bottom: 1px solid var(--zp-border); background: var(--zp-subtle); }
+.zont-drawer-body { padding: 16px 18px; }
+
+/* Config Page: 3-Mode Scenario Cards */
+.zont-modes {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 10px;
+	margin-bottom: 12px;
+}
+
+.zont-mode-card {
+	padding: 13px 15px;
+	border-radius: 10px;
+	background: var(--zp-card);
+	border: 1px solid var(--zp-border);
+	cursor: pointer;
+	transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.zont-mode-card:hover {
+	border-color: var(--zp-border-strong);
+}
+
+.zont-mode-card.is-active {
+	border-color: var(--zp-ink);
+	box-shadow: inset 0 0 0 1px var(--zp-ink);
+}
+
+.zont-mode-title {
+	font-size: 13px;
+	font-weight: 650;
+	color: var(--zp-ink);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 4px;
+}
+
+.zont-mode-desc {
+	font-size: 11.5px;
+	color: var(--zp-muted);
+	line-height: 1.45;
+}
+
+/* Diagnostics Action Items & Structured OMCI Packet Table */
 .zont-action-item {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 14px;
-	padding: 13px 15px;
-	background: var(--rw-soft);
-	border: 1px solid var(--rw-border);
-	border-radius: 14px;
-	margin-bottom: 10px;
-	transition: background 0.18s ease, border-color 0.18s ease;
+	padding: 11px 13px;
+	background: var(--zp-subtle);
+	border: 1px solid var(--zp-border);
+	border-radius: 9px;
+	margin-bottom: 8px;
 }
 
 .zont-action-item:last-child { margin-bottom: 0; }
-
-.zont-action-item:hover {
-	background: var(--rw-card);
-	border-color: var(--rw-border-strong);
-}
-
-.zont-action-info { min-width: 0; }
-
-.zont-action-title {
-	font-size: 13.5px;
-	font-weight: 600;
-	color: var(--rw-ink);
-}
-
-.zont-action-desc {
-	font-size: 12px;
-	color: var(--rw-ink-muted);
-	margin-top: 2px;
-	line-height: 1.45;
-}
+.zont-action-title { font-size: 13px; font-weight: 600; color: var(--zp-ink); }
+.zont-action-desc { font-size: 11.5px; color: var(--zp-muted); margin-top: 2px; line-height: 1.4; }
 
 .zont-toolbar {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 8px;
-	margin-bottom: 12px;
+	gap: 6px;
+	margin-bottom: 10px;
 }
 
 .zont-toolbar-spacer { flex: 1 1 auto; }
 
-/* RewampUI Nested Code/Console Tray (Outer soft tray + Inner pure white sheet) */
+.zont-filter-chip {
+	padding: 4px 10px;
+	border-radius: 9999px;
+	font-size: 11.5px;
+	font-weight: 550;
+	border: 1px solid var(--zp-border);
+	background: var(--zp-subtle);
+	color: var(--zp-muted);
+	cursor: pointer;
+}
+
+.zont-filter-chip.is-active {
+	background: var(--zp-ink);
+	color: var(--zp-accent-fg);
+	border-color: var(--zp-ink);
+}
+
+.zont-table-wrap {
+	border: 1px solid var(--zp-border);
+	border-radius: 10px;
+	overflow-x: auto;
+	max-height: 360px;
+	overflow-y: auto;
+}
+
+.zont-pkt-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12px;
+	font-family: var(--zp-mono);
+	font-variant-numeric: tabular-nums;
+}
+
+.zont-pkt-table th {
+	position: sticky;
+	top: 0;
+	background: var(--zp-subtle);
+	color: var(--zp-muted);
+	font-weight: 600;
+	text-align: left;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--zp-border);
+	font-size: 11px;
+}
+
+.zont-pkt-table td {
+	padding: 7px 10px;
+	border-bottom: 1px solid var(--zp-border);
+	color: var(--zp-ink);
+	white-space: nowrap;
+}
+
+.zont-pkt-table tr:last-child td { border-bottom: 0; }
+.zont-pkt-table tr:hover td { background: var(--zp-subtle); }
+
 .zont-console-tray {
-	background: var(--rw-tray);
-	border: 1px solid var(--rw-border);
-	border-radius: 16px;
+	background: var(--zp-subtle);
+	border: 1px solid var(--zp-border);
+	border-radius: 10px;
 	padding: 8px;
 }
 
@@ -761,42 +830,37 @@ body[data-quickstart-theme="dark"] .zont-page,
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 4px 10px 8px;
-	font-family: var(--rw-mono);
+	padding: 2px 8px 6px;
+	font-family: var(--zp-mono);
 	font-size: 11px;
-	color: var(--rw-ink-muted);
+	color: var(--zp-muted);
 }
 
 .zont-textarea {
 	width: 100%;
 	box-sizing: border-box;
-	padding: 14px 16px;
-	border-radius: 12px;
-	border: 1px solid var(--rw-border);
-	background: var(--rw-card);
-	color: var(--rw-ink);
-	font-family: var(--rw-mono);
-	font-size: 12px;
-	line-height: 1.6;
+	padding: 12px 14px;
+	border-radius: 8px;
+	border: 1px solid var(--zp-border);
+	background: var(--zp-card);
+	color: var(--zp-ink);
+	font-family: var(--zp-mono);
+	font-size: 11.5px;
+	line-height: 1.55;
 	white-space: pre;
 	resize: vertical;
-	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 }
 
-/* ============================================================================
- * Embedded LuCI form.Map Polish (Segmented Pill Tabs + Floating Paper Card)
- * ============================================================================ */
+/* Embedded LuCI form.Map Polish */
 .zont-page .cbi-map > h2,
-.zont-page .cbi-map > .cbi-map-descr {
-	display: none;
-}
+.zont-page .cbi-map > .cbi-map-descr { display: none; }
 
 .zont-page .cbi-section {
-	margin: 0 0 14px 0 !important;
-	background: var(--rw-card) !important;
-	border-radius: 20px !important;
-	border: 1px solid var(--rw-border) !important;
-	box-shadow: var(--rw-shadow-card) !important;
+	margin: 0 0 12px 0 !important;
+	background: var(--zp-card) !important;
+	border-radius: 12px !important;
+	border: 1px solid var(--zp-border) !important;
+	box-shadow: var(--zp-shadow) !important;
 	overflow: hidden;
 }
 
@@ -805,18 +869,16 @@ body[data-quickstart-theme="dark"] .zont-page,
 	padding: 10px 6px !important;
 	border: 0 !important;
 	box-shadow: none !important;
-	border-radius: 0 !important;
 	background: transparent !important;
 }
 
-/* Segmented Pill Tab Bar */
 .zont-page .cbi-tabmenu {
 	display: flex;
 	flex-wrap: nowrap;
 	gap: 6px;
-	border-bottom: 1px solid var(--rw-border) !important;
-	background: var(--rw-soft) !important;
-	padding: 10px 16px !important;
+	border-bottom: 1px solid var(--zp-border) !important;
+	background: var(--zp-subtle) !important;
+	padding: 8px 14px !important;
 	margin: 0 !important;
 	overflow-x: auto;
 }
@@ -824,131 +886,78 @@ body[data-quickstart-theme="dark"] .zont-page,
 .zont-page .cbi-tabmenu > li {
 	background: transparent !important;
 	border: 1px solid transparent !important;
-	border-radius: 9999px !important;
+	border-radius: 8px !important;
 	margin: 0 !important;
 	padding: 0 !important;
-	transition: background 0.18s ease, box-shadow 0.18s ease;
 }
 
 .zont-page .cbi-tabmenu > li > a {
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
-	padding: 7px 15px !important;
-	color: var(--rw-ink-muted) !important;
+	padding: 6px 13px !important;
+	color: var(--zp-muted) !important;
 	background: transparent !important;
-	font-size: 13px !important;
+	font-size: 12.5px !important;
 	font-weight: 500 !important;
-	border-radius: 9999px !important;
-}
-
-.zont-page .cbi-tabmenu > li:hover {
-	background: var(--rw-elevated) !important;
-}
-
-.zont-page .cbi-tabmenu > li:hover > a {
-	color: var(--rw-ink) !important;
+	border-radius: 8px !important;
 }
 
 .zont-page .cbi-tabmenu > li.cbi-tab {
-	background: var(--rw-card) !important;
-	border: 1px solid var(--rw-border) !important;
-	box-shadow: var(--rw-shadow-pill) !important;
+	background: var(--zp-card) !important;
+	border: 1px solid var(--zp-border) !important;
+	box-shadow: var(--zp-shadow) !important;
 }
 
 .zont-page .cbi-tabmenu > li.cbi-tab > a {
-	color: var(--rw-ink) !important;
+	color: var(--zp-ink) !important;
 	font-weight: 600 !important;
-	background: transparent !important;
 }
 
-.zont-page .cbi-tabmenu > li.cbi-tab > a::before {
-	content: "";
-	display: inline-block;
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--rw-lilac);
-}
-
-/* Form fields & rounded pill action buttons inside .zont-page */
-.zont-page .cbi-value {
-	border-bottom: 1px solid var(--rw-border);
-}
-
-.zont-page .cbi-value:last-child {
-	border-bottom: 0;
-}
+.zont-page .cbi-value { border-bottom: 1px solid var(--zp-border); }
+.zont-page .cbi-value:last-child { border-bottom: 0; }
 
 .zont-page .cbi-page-actions {
-	background: var(--rw-card) !important;
-	border: 1px solid var(--rw-border) !important;
-	border-radius: 18px !important;
-	box-shadow: var(--rw-shadow-card) !important;
-	padding: 12px 18px !important;
-	margin-top: 14px !important;
+	background: var(--zp-card) !important;
+	border: 1px solid var(--zp-border) !important;
+	border-radius: 12px !important;
+	padding: 11px 16px !important;
+	margin-top: 12px !important;
 }
 
 .zont-page .cbi-button {
-	border-radius: 9999px !important;
-	padding-left: 15px !important;
-	padding-right: 15px !important;
-	font-weight: 500 !important;
-	transition: transform 0.16s ease, opacity 0.16s ease !important;
-}
-
-.zont-page .cbi-button:hover {
-	transform: translateY(-1px);
+	border-radius: 8px !important;
+	padding-left: 14px !important;
+	padding-right: 14px !important;
+	font-weight: 550 !important;
 }
 
 .zont-page .cbi-button-apply,
 .zont-page .cbi-button-save,
 .zont-page .cbi-button-action {
-	background-color: var(--rw-lilac) !important;
-	border-color: var(--rw-lilac) !important;
-	color: #ffffff !important;
-}
-
-.zont-page .cbi-button-apply:hover,
-.zont-page .cbi-button-save:hover,
-.zont-page .cbi-button-action:hover {
-	background-color: var(--rw-lilac-hover) !important;
-	border-color: var(--rw-lilac-hover) !important;
+	background-color: var(--zp-accent) !important;
+	border-color: var(--zp-accent) !important;
+	color: var(--zp-accent-fg) !important;
 }
 
 .zont-page .cbi-button-neutral {
-	background-color: var(--rw-soft) !important;
-	border: 1px solid var(--rw-border-strong) !important;
-	color: var(--rw-ink) !important;
+	background-color: var(--zp-subtle) !important;
+	border: 1px solid var(--zp-border-strong) !important;
+	color: var(--zp-ink) !important;
 }
 
-.zont-page .cbi-button-neutral:hover {
-	background-color: var(--rw-elevated) !important;
-}
-
-/* Utilities */
-.zont-mono { font-family: var(--rw-mono); }
-.zont-ok { color: var(--rw-ok); font-weight: 650; }
-.zont-warn { color: var(--rw-warn); font-weight: 650; }
-.zont-err { color: var(--rw-err); font-weight: 650; }
-.zont-info { color: var(--rw-info); font-weight: 650; }
-.zont-muted { color: var(--rw-ink-muted); }
+.zont-ok { color: var(--zp-ok); font-weight: 650; }
+.zont-warn { color: var(--zp-warn); font-weight: 650; }
+.zont-err { color: var(--zp-err); font-weight: 650; }
+.zont-info { color: var(--zp-info); font-weight: 650; }
+.zont-muted { color: var(--zp-muted); }
 
 @media (max-width: 1120px) {
-	.zont-ports-grid {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-	}
+	.zont-chassis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+	.zont-opt-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 820px) {
-	.zont-page {
-		padding: 12px;
-		border-radius: 20px;
-	}
-	.zont-grid-2 {
-		grid-template-columns: 1fr;
-	}
-	.zont-ports-grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
+	.zont-page { padding: 12px; }
+	.zont-grid-2, .zont-modes { grid-template-columns: 1fr; }
+	.zont-chassis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

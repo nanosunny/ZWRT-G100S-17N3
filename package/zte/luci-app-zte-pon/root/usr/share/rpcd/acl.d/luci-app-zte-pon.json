@@ -1,6 +1,6 @@
 {
 	"luci-app-zte-pon": {
-		"description": "ZTE ZX279133 Native PON link dashboard, optical telemetry, custom parameters, broadband/FullCone NAT settings, and diagnostics",
+		"description": "ZTE ZX279133 Native PON v4 zero-copy SHM telemetry, optical horizon dashboard, incremental UCI config, and OMCI packet analyzer",
 		"read": {
 			"cgi-io": [
 				"exec",
@@ -12,6 +12,10 @@
 				"firewall"
 			],
 			"ubus": {
+				"zte.pon": [
+					"tick",
+					"snapshot"
+				],
 				"file": [
 					"exec",
 					"read",
@@ -87,6 +91,9 @@
 				],
 				"uci": [
 					"commit"
+				],
+				"network": [
+					"reload"
 				]
 			},
 			"file": {
@@ -127,6 +134,12 @@
 					"exec"
 				],
 				"/etc/init.d/firewall reload": [
+					"exec"
+				],
+				"/etc/init.d/network": [
+					"exec"
+				],
+				"/etc/init.d/network reload": [
 					"exec"
 				],
 				"/tmp/zte-pon-debug.tar.gz": [

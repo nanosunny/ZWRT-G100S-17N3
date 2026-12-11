@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "zte_pond.h"
+#include "zte_pon_shm.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -228,6 +229,7 @@ static void push_auth_state_to_kernel(struct zte_pond_ctx *ctx)
 	ctx->auth_status_dirty = false;
 	st = (ctx->auth_status >= 0) ? (uint32_t)ctx->auth_status : 0xffU;
 	(void)ioctl(ctx->pon_fd, ZTE_PON_IOC_SET_AUTH_STATE, &st);
+	zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 }
 
 static void push_datapath_to_kernel(struct zte_pond_ctx *ctx)
@@ -266,6 +268,7 @@ static void push_datapath_to_kernel(struct zte_pond_ctx *ctx)
 		return;
 	}
 	ctx->datapath_dirty = false;
+	zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 }
 
 static void write_sysfs_str(const char *dir, const char *attr, const char *val)
@@ -354,7 +357,7 @@ static void pon_leds_apply(struct zte_pond_ctx *ctx, int8_t pon_mode,
 static void sync_kernel_state(struct zte_pond_ctx *ctx)
 {
 	struct zte_pon_info info;
-	bool is_epon;
+	bool is_epon, state_changed = false;
 	int8_t los_mode, pon_mode;
 
 	if (ctx->pon_fd < 0)
@@ -362,6 +365,9 @@ static void sync_kernel_state(struct zte_pond_ctx *ctx)
 	if (ioctl(ctx->pon_fd, ZTE_PON_IOC_GET_INFO, &info) < 0)
 		return;
 
+	if (ctx->last_state_seq != info.state_seq ||
+	    ctx->last_onu_state != info.onu_state)
+		state_changed = true;
 	ctx->last_state_seq = info.state_seq;
 	is_epon = zte_mode_is_epon(info.pon_mode);
 
@@ -383,6 +389,8 @@ static void sync_kernel_state(struct zte_pond_ctx *ctx)
 			push_datapath_to_kernel(ctx);
 		}
 		ctx->last_onu_state = info.onu_state;
+		if (state_changed)
+			zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 		return;
 	}
 
@@ -407,6 +415,7 @@ static void sync_kernel_state(struct zte_pond_ctx *ctx)
 					   "Entered O5 Operation (ONU-ID=%u, EqD=%u)",
 					   (unsigned int)info.onu_id,
 					   (unsigned int)info.eqd);
+			state_changed = true;
 		}
 	} else {
 		if (ctx->channel_available || ctx->last_onu_state == 5U) {
@@ -422,12 +431,16 @@ static void sync_kernel_state(struct zte_pond_ctx *ctx)
 			push_datapath_to_kernel(ctx);
 			zte_pond_log_event(ctx, "state", "Left O5 -> state O%u",
 					   (unsigned int)info.onu_state);
+			state_changed = true;
 		} else if (!ctx->backend_state[0]) {
 			snprintf(ctx->backend_state, sizeof(ctx->backend_state), "waiting_o5");
 		}
 		ctx->last_onu_state = info.onu_state;
 		ctx->last_onu_id = info.onu_id;
 	}
+
+	if (state_changed)
+		zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 }
 
 static void drain_omci_channel(struct zte_pond_ctx *ctx)
@@ -461,11 +474,6 @@ static void drain_omci_channel(struct zte_pond_ctx *ctx)
 		if (zte_omci_handle_pdu(ctx, rx_buf, (size_t)n,
 					tx_buf, sizeof(tx_buf), &tx_len) == 0 &&
 		    tx_len > 0U) {
-			/*
-			 * Push ME 332 MSK BEFORE sending Set Response so kernel
-			 * omci_ik_defer_pkts (0=immediate, 1=after SetResp, 2=after SetResp+AVC1)
-			 * counts from the Set Response packet with exact cycle precision.
-			 */
 			if (ctx->esc_pending_msk_push) {
 				struct zte_pon_msk msk_req;
 
@@ -473,7 +481,9 @@ static void drain_omci_channel(struct zte_pond_ctx *ctx)
 				memcpy(msk_req.msk, ctx->esc_pending_msk, 16U);
 				msk_req.ik_mode = ctx->cfg.omci_ik_mode;
 				if (ioctl(ctx->pon_fd, ZTE_PON_IOC_SET_MSK, &msk_req) < 0)
-					zte_pond_log_event(ctx, "omci", "SET_MSK ioctl failed (errno=%d)", errno);
+					zte_pond_log_event(ctx, "omci",
+							   "SET_MSK ioctl failed (errno=%d)",
+							   errno);
 				zte_secure_zero(&msk_req, sizeof(msk_req));
 				zte_secure_zero(ctx->esc_pending_msk,
 						sizeof(ctx->esc_pending_msk));
@@ -542,67 +552,177 @@ static void reload_runtime_cfg(struct zte_pond_ctx *ctx, const char *pon_cfg_pat
 			   ctx->local_mac[3], ctx->local_mac[4], ctx->local_mac[5],
 			   ctx->cfg.loid[0] ? "set" : "empty");
 	log_cfg_warnings(ctx);
+	zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 }
 
-static void handle_ipc_accept(struct zte_pond_ctx *ctx, const char *pon_cfg_path)
+/* --- Non-blocking 8-slot IPC client pool (never stalls OMCI/OAM poll loop) --- */
+#define ZTE_IPC_MAX_CLIENTS      8U
+#define ZTE_IPC_READ_TIMEOUT_MS  2000ULL
+#define ZTE_IPC_WRITE_TIMEOUT_MS 5000ULL
+
+struct pond_ipc_client {
+	int               fd;
+	bool              writing;
+	char              req[128];
+	size_t            req_len;
+	struct zte_strbuf resp;
+	size_t            resp_off;
+	uint64_t          deadline_ms;
+};
+
+static void ipc_client_close(struct pond_ipc_client *c)
 {
-	int cfd;
-	char req[128];
-	ssize_t n;
-	struct zte_strbuf sb;
-
-	if (ctx->sock_fd < 0)
-		return;
-	cfd = accept(ctx->sock_fd, NULL, NULL);
-	if (cfd < 0)
-		return;
-	{
-		struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
-		setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-		setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	if (c->fd >= 0) {
+		close(c->fd);
+		c->fd = -1;
 	}
+	sb_free(&c->resp);
+	c->writing = false;
+	c->req_len = 0;
+	c->resp_off = 0;
+	c->deadline_ms = 0;
+}
 
-	n = read(cfd, req, sizeof(req) - 1U);
-	if (n <= 0) {
-		close(cfd);
+static void ipc_client_try_write(struct pond_ipc_client *c)
+{
+	if (c->fd < 0 || !c->writing)
+		return;
+	if (c->resp.oom || !c->resp.buf) {
+		ipc_client_close(c);
 		return;
 	}
-	req[n] = '\0';
-	while (n > 0 && (req[n - 1] == '\n' || req[n - 1] == '\r' || req[n - 1] == ' '))
-		req[--n] = '\0';
+	while (c->resp_off < c->resp.len) {
+		ssize_t w = send(c->fd, c->resp.buf + c->resp_off,
+				 c->resp.len - c->resp_off, MSG_NOSIGNAL);
 
-	sb_init(&sb, 1024);
-	if (!strcasecmp(req, "STATUS")) {
-		zte_pond_format_status_json(ctx, &sb);
-	} else if (!strcasecmp(req, "DATAPATH")) {
-		zte_pond_format_datapath_json(ctx, &sb);
-	} else if (!strncasecmp(req, "EVENTS", 6)) {
+		if (w > 0) {
+			c->resp_off += (size_t)w;
+			continue;
+		}
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return;
+		ipc_client_close(c);
+		return;
+	}
+	ipc_client_close(c);
+}
+
+static void ipc_client_dispatch(struct zte_pond_ctx *ctx,
+				const char *pon_cfg_path,
+				struct pond_ipc_client *c)
+{
+	size_t n = c->req_len;
+
+	c->req[n] = '\0';
+	while (n > 0 && (c->req[n - 1] == '\n' || c->req[n - 1] == '\r' ||
+			 c->req[n - 1] == ' '))
+		c->req[--n] = '\0';
+
+	sb_init(&c->resp, 1024);
+	if (!strcasecmp(c->req, "STATUS")) {
+		zte_pond_format_status_json(ctx, &c->resp);
+	} else if (!strcasecmp(c->req, "DATAPATH")) {
+		zte_pond_format_datapath_json(ctx, &c->resp);
+	} else if (!strncasecmp(c->req, "EVENTS", 6)) {
 		uint32_t after = 0;
 
-		if (req[6] == ' ')
-			after = (uint32_t)strtoul(req + 7, NULL, 10);
-		zte_pond_format_events_json(ctx, after, &sb);
-	} else if (!strcasecmp(req, "RELOAD")) {
+		if (c->req[6] == ' ')
+			after = (uint32_t)strtoul(c->req + 7, NULL, 10);
+		zte_pond_format_events_json(ctx, after, &c->resp);
+	} else if (!strcasecmp(c->req, "RELOAD")) {
 		reload_runtime_cfg(ctx, pon_cfg_path);
-		sb_puts(&sb, "{\"ok\":true}");
+		sb_puts(&c->resp, "{\"ok\":true}");
 	} else {
-		sb_puts(&sb, "{\"error\":\"unknown_command\"}");
+		sb_puts(&c->resp, "{\"error\":\"unknown_command\"}");
 	}
 
-	sb_puts(&sb, "\n");
-	if (!sb.oom && sb.buf) {
-		size_t off = 0;
+	sb_puts(&c->resp, "\n");
+	c->writing = true;
+	c->resp_off = 0;
+	c->deadline_ms = zte_mono_ms() + ZTE_IPC_WRITE_TIMEOUT_MS;
+	ipc_client_try_write(c);
+}
 
-		while (off < sb.len) {
-			ssize_t w = write(cfd, sb.buf + off, sb.len - off);
+static void ipc_client_try_read(struct zte_pond_ctx *ctx,
+				const char *pon_cfg_path,
+				struct pond_ipc_client *c)
+{
+	while (c->fd >= 0 && !c->writing) {
+		size_t avail = sizeof(c->req) - 1U - c->req_len;
+		ssize_t n;
 
-			if (w <= 0)
-				break;
-			off += (size_t)w;
+		if (avail == 0U) {
+			ipc_client_dispatch(ctx, pon_cfg_path, c);
+			return;
 		}
+		n = read(c->fd, c->req + c->req_len, avail);
+		if (n > 0) {
+			c->req_len += (size_t)n;
+			if (memchr(c->req, '\n', c->req_len) != NULL ||
+			    c->req_len >= sizeof(c->req) - 1U) {
+				ipc_client_dispatch(ctx, pon_cfg_path, c);
+				return;
+			}
+			continue;
+		}
+		if (n == 0) {
+			if (c->req_len > 0U)
+				ipc_client_dispatch(ctx, pon_cfg_path, c);
+			else
+				ipc_client_close(c);
+			return;
+		}
+		if (errno == EINTR)
+			continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			return;
+		ipc_client_close(c);
+		return;
 	}
-	sb_free(&sb);
-	close(cfd);
+}
+
+static void handle_ipc_accept(struct zte_pond_ctx *ctx,
+			      const char *pon_cfg_path,
+			      struct pond_ipc_client *clients,
+			      size_t max_clients)
+{
+	if (ctx->sock_fd < 0)
+		return;
+
+	for (;;) {
+		int cfd = accept(ctx->sock_fd, NULL, NULL);
+		int fl;
+		size_t slot = max_clients;
+
+		if (cfd < 0) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		fl = fcntl(cfd, F_GETFL, 0);
+		if (fl < 0 ||
+		    fcntl(cfd, F_SETFL, fl | O_NONBLOCK) < 0 ||
+		    fcntl(cfd, F_SETFD, FD_CLOEXEC) < 0) {
+			close(cfd);
+			continue;
+		}
+		for (size_t k = 0; k < max_clients; k++) {
+			if (clients[k].fd < 0) {
+				slot = k;
+				break;
+			}
+		}
+		if (slot == max_clients) {
+			close(cfd);
+			continue;
+		}
+		memset(&clients[slot], 0, sizeof(clients[slot]));
+		clients[slot].fd = cfd;
+		clients[slot].deadline_ms = zte_mono_ms() + ZTE_IPC_READ_TIMEOUT_MS;
+		ipc_client_try_read(ctx, pon_cfg_path, &clients[slot]);
+	}
 }
 
 /* --- Built-in zte-pondctl UNIX socket client --- */
@@ -620,7 +740,7 @@ static int run_pondctl_client(int argc, char **argv)
 		if ((!strcmp(argv[i], "--sock") || !strcmp(argv[i], "-s")) && i + 1 < argc) {
 			sock_path = argv[++i];
 		} else if ((!strcmp(argv[i], "--line") || !strcmp(argv[i], "-l")) && i + 1 < argc) {
-			i++; /* Tolerate retired --line argument silently */
+			i++;
 		} else if (!strcmp(argv[i], "--after") && i + 1 < argc) {
 			after_seq = (uint32_t)strtoul(argv[++i], NULL, 10);
 		} else if (!strcmp(argv[i], "--ctl")) {
@@ -679,6 +799,7 @@ int main(int argc, char **argv)
 	const char *dev_path = ZTE_PON_DEV_PATH;
 	const char *sock_path = ZTE_PON_SOCK_PATH;
 	struct zte_pond_ctx *ctx;
+	struct pond_ipc_client ipc_clients[ZTE_IPC_MAX_CLIENTS];
 	struct sigaction sa;
 	int i;
 
@@ -710,6 +831,10 @@ int main(int argc, char **argv)
 	ctx->oam_fd = -1;
 	ctx->auth_status = -1;
 
+	memset(ipc_clients, 0, sizeof(ipc_clients));
+	for (size_t ci = 0; ci < ZTE_IPC_MAX_CLIENTS; ci++)
+		ipc_clients[ci].fd = -1;
+
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_signal;
 	sigaction(SIGINT, &sa, NULL);
@@ -734,16 +859,23 @@ int main(int argc, char **argv)
 			sock_path, ctx->sock_fd);
 	ctx->next_sock_check_ms = zte_mono_ms() + 2000ULL;
 
-	zte_pond_log_event(ctx, "init", "zte-pond v%s started (mode=%s, dev=%s)",
-			   ZTE_POND_VERSION, ctx->cfg.mode_str, dev_path);
+	if (zte_pond_shm_init(ctx) < 0)
+		fprintf(stderr, "zte-pond: warning: shm %s unavailable\n", ZTE_PON_SHM_PATH);
+
+	zte_pond_log_event(ctx, "init", "zte-pond v%s started (mode=%s, dev=%s, shm=%s)",
+			   ZTE_POND_VERSION, ctx->cfg.mode_str, dev_path, ZTE_PON_SHM_PATH);
 	log_cfg_warnings(ctx);
 
 	while (!g_stop_flag) {
-		struct pollfd pfds[3];
+		struct pollfd pfds[4 + ZTE_IPC_MAX_CLIENTS];
 		nfds_t nfds = 0;
-		int pon_slot = -1, sock_slot = -1, oam_slot = -1;
+		int pon_slot = -1, sock_slot = -1, oam_slot = -1, nl_slot = -1;
+		int ipc_slots[ZTE_IPC_MAX_CLIENTS];
 		int timeout_ms = 1000;
-		uint64_t now_ms;
+		uint64_t now_ms, shm_due_ms;
+
+		for (size_t ci = 0; ci < ZTE_IPC_MAX_CLIENTS; ci++)
+			ipc_slots[ci] = -1;
 
 		if (g_reload_flag) {
 			g_reload_flag = 0;
@@ -755,6 +887,7 @@ int main(int argc, char **argv)
 			if (ctx->pon_fd >= 0) {
 				sync_kernel_state(ctx);
 				drain_omci_channel(ctx);
+				zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 			}
 		} else if (!ctx->cfg.enabled && ctx->pon_fd >= 0) {
 			close(ctx->pon_fd);
@@ -762,6 +895,7 @@ int main(int argc, char **argv)
 			ctx->channel_available = false;
 			pon_leds_apply(ctx, 0, 0);
 			snprintf(ctx->backend_state, sizeof(ctx->backend_state), "disabled");
+			zte_pond_shm_refresh(ctx, zte_mono_ms(), true);
 		}
 
 		if (ctx->cfg.enabled && zte_mode_is_epon(ctx->cfg.pon_mode) &&
@@ -786,7 +920,6 @@ int main(int argc, char **argv)
 			}
 		}
 
-		/* Poll for dynamic pon.<V> netifd VLAN subinterface creation (PUSH_ANI <-> PASS) */
 		if (ctx->channel_available && !zte_mode_is_epon(ctx->cfg.pon_mode) &&
 		    now_ms >= ctx->next_subif_poll_ms) {
 			uint32_t nh = zte_pon_scan_subif_hash(ctx->cfg.netdev);
@@ -797,6 +930,17 @@ int main(int argc, char **argv)
 				ctx->datapath_dirty = true;
 				ctx->datapath_due_ms = now_ms + 50ULL;
 			}
+		}
+
+		shm_due_ms = zte_pond_shm_next_due_ms(now_ms);
+		if (now_ms >= shm_due_ms) {
+			zte_pond_shm_refresh(ctx, now_ms, false);
+			shm_due_ms = zte_pond_shm_next_due_ms(now_ms);
+		}
+		if (shm_due_ms > now_ms) {
+			uint64_t diff = shm_due_ms - now_ms;
+			if (diff < (uint64_t)timeout_ms)
+				timeout_ms = (int)(diff < 1ULL ? 1ULL : diff);
 		}
 
 		if (ctx->pon_fd >= 0) {
@@ -819,6 +963,36 @@ int main(int argc, char **argv)
 			pfds[nfds].events = POLLIN;
 			pfds[nfds].revents = 0;
 			nfds++;
+		}
+		if (zte_pond_shm_netlink_fd() >= 0) {
+			nl_slot = (int)nfds;
+			pfds[nfds].fd = zte_pond_shm_netlink_fd();
+			pfds[nfds].events = POLLIN;
+			pfds[nfds].revents = 0;
+			nfds++;
+		}
+		for (size_t ci = 0; ci < ZTE_IPC_MAX_CLIENTS; ci++) {
+			uint64_t rem64;
+			int rem;
+
+			if (ipc_clients[ci].fd < 0)
+				continue;
+			if (now_ms >= ipc_clients[ci].deadline_ms) {
+				ipc_client_close(&ipc_clients[ci]);
+				continue;
+			}
+			ipc_slots[ci] = (int)nfds;
+			pfds[nfds].fd = ipc_clients[ci].fd;
+			pfds[nfds].events = ipc_clients[ci].writing ? POLLOUT : POLLIN;
+			pfds[nfds].revents = 0;
+			nfds++;
+
+			rem64 = ipc_clients[ci].deadline_ms - now_ms;
+			rem = rem64 > (uint64_t)timeout_ms ? timeout_ms : (int)rem64;
+			if (rem < 1)
+				rem = 1;
+			if (rem < timeout_ms)
+				timeout_ms = rem;
 		}
 
 		if (poll(pfds, nfds, timeout_ms) < 0) {
@@ -848,20 +1022,61 @@ int main(int argc, char **argv)
 			push_auth_state_to_kernel(ctx);
 		}
 
-		if (sock_slot >= 0 && (pfds[sock_slot].revents & POLLIN))
-			handle_ipc_accept(ctx, pon_cfg_path);
+		if (nl_slot >= 0 && (pfds[nl_slot].revents & POLLIN))
+			zte_pond_shm_drain_netlink(ctx, zte_mono_ms());
+
+		if (sock_slot >= 0) {
+			short rev = pfds[sock_slot].revents;
+
+			if (rev & POLLIN)
+				handle_ipc_accept(ctx, pon_cfg_path, ipc_clients,
+						  ZTE_IPC_MAX_CLIENTS);
+			if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+				if (ctx->sock_fd >= 0) {
+					close(ctx->sock_fd);
+					ctx->sock_fd = -1;
+				}
+			}
+		}
+
+		for (size_t ci = 0; ci < ZTE_IPC_MAX_CLIENTS; ci++) {
+			short rev;
+
+			if (ipc_slots[ci] < 0 || ipc_clients[ci].fd < 0)
+				continue;
+			rev = pfds[ipc_slots[ci]].revents;
+			if (!rev)
+				continue;
+			if (rev & (POLLERR | POLLNVAL)) {
+				ipc_client_close(&ipc_clients[ci]);
+				continue;
+			}
+			if (ipc_clients[ci].writing) {
+				if (rev & POLLHUP) {
+					ipc_client_close(&ipc_clients[ci]);
+					continue;
+				}
+				if (rev & POLLOUT)
+					ipc_client_try_write(&ipc_clients[ci]);
+			} else if (rev & (POLLIN | POLLHUP)) {
+				ipc_client_try_read(ctx, pon_cfg_path, &ipc_clients[ci]);
+			}
+		}
 
 		if (ctx->oam_fd >= 0)
 			zte_oam_periodic(ctx, zte_mono_ms());
 	}
 
+	for (size_t ci = 0; ci < ZTE_IPC_MAX_CLIENTS; ci++)
+		ipc_client_close(&ipc_clients[ci]);
+
 	pon_leds_apply(ctx, 0, 0);
 	zte_oam_close_socket(ctx);
+	zte_pond_shm_cleanup();
 	if (ctx->sock_fd >= 0) {
 		struct stat st;
 
 		close(ctx->sock_fd);
-		/* Only remove sock_path if it still belongs to this process instance. */
 		if (stat(sock_path, &st) == 0 &&
 		    (ctx->sock_ino == 0 ||
 		     (st.st_dev == ctx->sock_dev && st.st_ino == ctx->sock_ino)))

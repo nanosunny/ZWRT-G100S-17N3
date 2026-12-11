@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# ZTE ZX279133 Native PON v3.0 Orchestrator (LuCI <-> /etc/config/pon <-> /dev/zte-pon)
+# ZTE ZX279133 Native PON v4.0 Orchestrator (LuCI <-> /etc/config/pon <-> /dev/zte-pon)
 
 set -eu
 
@@ -201,8 +201,6 @@ sync_factory_defaults() {
 	uci -q get pon.main >/dev/null 2>&1 || { uci set pon.main='pon'; changed=1; }
 	cur_sn="$(uci -q get pon.main.serial_number || true)"
 
-	# Only fill empty hardware identity fields when explicitly requested via sync-factory;
-	# NEVER backfill factory RegID/LOID and NEVER overwrite LuCI-configured values.
 	if [ -z "$cur_sn" ]; then
 		uci set "pon.main.serial_number=$FACTORY_SN"
 		eff_sn="$FACTORY_SN"
@@ -236,7 +234,6 @@ apply_pon() {
 	has_pon_hardware || return 0
 	acquire_mgr_lock
 
-	# Warm up factory cache without mutating blank UCI fields in /etc/config/pon
 	if [ ! -s "$FACTORY_CACHE" ] && [ -x /usr/sbin/zte-ponctl ]; then
 		/usr/sbin/zte-ponctl factory >/dev/null 2>&1 || true
 	fi

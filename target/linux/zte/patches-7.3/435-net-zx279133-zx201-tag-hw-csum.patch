@@ -1,0 +1,84 @@
+--- a/drivers/net/ethernet/zte/zx279133-netdev.c
++++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+@@ -29,6 +29,10 @@
+ u32 zx279133_tx_pon_control = 0x080003ff;
+ EXPORT_SYMBOL_GPL(zx279133_tx_pon_control);
+ module_param_named(tx_pon_control, zx279133_tx_pon_control, uint, 0644);
++static bool zx279201_tag_hw_csum;
++module_param_named(zx279201_tag_hw_csum, zx279201_tag_hw_csum, bool, 0644);
++MODULE_PARM_DESC(zx279201_tag_hw_csum,
++		 "Offload TCP checksum on 0x0703-tagged ZX279201 LAN1 frames (default 0)");
+ 
+ u16 zx279133_omcc_gem_id = 0x3ff;
+ EXPORT_SYMBOL_GPL(zx279133_omcc_gem_id);
+@@ -395,6 +399,27 @@
+ 		iph->protocol == IPPROTO_TCP;
+ }
+ 
++
++/*
++ * Zero-copy 0x0703 tag insertion for the ZX279201 2.5G LAN1 conduit.
++ * Must run BEFORE the IDM descriptor is filled when hardware checksum is used:
++ * skb_push() lowers skb->data by 4, so skb_network_offset() and
++ * skb_transport_offset() grow by 4 on their own and point past the tag.
++ */
++static bool zx279133_zx201_push_tag(struct zx279133_eth *eth, struct sk_buff *skb)
++{
++	if (skb->len < ETH_HLEN || skb_cow_head(skb, 4))
++		return false;
++	skb_push(skb, 4);
++	memmove(skb->data, skb->data + 4, 2 * ETH_ALEN);
++	skb->data[12] = 0x07;
++	skb->data[13] = 0x03;
++	skb->data[14] = 0x00;
++	skb->data[15] = 0x00;
++	atomic64_inc(&eth->zx279201_tx_tagged);
++	return true;
++}
++
+ static netdev_tx_t zx279133_start_xmit_common(struct sk_buff *skb,
+ 					      struct net_device *hw_ndev,
+ 					      struct net_device *ndev)
+@@ -413,6 +438,7 @@
+ 	bool is_zx201_tag = eth->zx279201_bridge && ndev == eth->ndev &&
+ 			    READ_ONCE(eth->zx279201_tag_0703);
+ 	bool arm_reclaim;
++	bool tag_pushed = false;
+ 	bool hw_csum = false;
+ 	bool sw_csum = false;
+ 
+@@ -432,8 +458,14 @@
+ 		goto drop;
+ 	if (unlikely(READ_ONCE(eth->l2br_active_count) > 0))
+ 		zx279133_nppt_l2br_observe_skb(eth, ndev, skb);
++	if (is_zx201_tag && READ_ONCE(zx279201_tag_hw_csum)) {
++		if (!zx279133_zx201_push_tag(eth, skb))
++			goto drop;
++		tag_pushed = true;
++	}
+ 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
+-		hw_csum = !is_pon_tx && !is_zx201_tag && zx279133_tx_hw_csum &&
++		hw_csum = !is_pon_tx && (!is_zx201_tag || tag_pushed) &&
++			zx279133_tx_hw_csum &&
+ 			skb->len >= ETH_ZLEN &&
+ 			zx279133_tx_csum_supported(skb);
+ 		if (!hw_csum) {
+@@ -442,16 +474,9 @@
+ 			sw_csum = true;
+ 		}
+ 	}
+-	if (is_zx201_tag) {
+-		if (skb->len < ETH_HLEN || skb_cow_head(skb, 4))
++	if (is_zx201_tag && !tag_pushed) {
++		if (!zx279133_zx201_push_tag(eth, skb))
+ 			goto drop;
+-		skb_push(skb, 4);
+-		memmove(skb->data, skb->data + 4, 2 * ETH_ALEN);
+-		skb->data[12] = 0x07;
+-		skb->data[13] = 0x03;
+-		skb->data[14] = 0x00;
+-		skb->data[15] = 0x00;
+-		atomic64_inc(&eth->zx279201_tx_tagged);
+ 	}
+ 	/* Pad tagged frames to ETH_ZLEN + 4 so stripping the 4-byte 0x0703 tag
+ 	 * in ZX279201 leaves a legal 60-byte (+4B FCS) IEEE 802.3 frame on XMAC3.

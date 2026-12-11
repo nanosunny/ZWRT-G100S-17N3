@@ -2,7 +2,7 @@ CC ?= gcc
 CFLAGS ?= -O2 -g
 override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wshadow -Wformat=2
 
-POND_OBJS := uci_cfg.o omci_mib.o omci_flow.o epon_oam.o main.o
+POND_OBJS := uci_cfg.o omci_mib.o omci_flow.o epon_oam.o ux3326s_fttr.o pon_shm.o main.o
 PONCTL_OBJS := uci_cfg.o ux3326s_fttr.o ponctl.o
 
 all: zte-pond zte-ponctl

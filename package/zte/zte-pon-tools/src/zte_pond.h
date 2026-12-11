@@ -96,7 +96,7 @@ struct zte_pon_l2br_status {
 #define ZTE_PON_IOC_GET_L2BR		_IOR(ZTE_PON_IOC_MAGIC, 0x08, struct zte_pon_l2br_status)
 #endif
 
-#define ZTE_POND_VERSION		"2.0.0"
+#define ZTE_POND_VERSION		"2.1.0"
 #define ZTE_PON_SOCK_PATH		"/var/run/zte-pond.sock"
 #define ZTE_PON_FACTORY_CACHE		"/tmp/zte-pon-factory"
 #define ZTE_PON_CALIB_LOCK		"/var/lock/zte-pon-calib.lock"
@@ -468,6 +468,14 @@ void zte_oam_reset_state(struct zte_pond_ctx *ctx);
 void zte_oam_process_frame(struct zte_pond_ctx *ctx, const uint8_t *buf, size_t len);
 int zte_oam_handle_rx(struct zte_pond_ctx *ctx);
 void zte_oam_periodic(struct zte_pond_ctx *ctx, uint64_t now_ms);
+
+/* Zero-copy SeqLock mmap telemetry engine (pon_shm.c) */
+int zte_pond_shm_init(struct zte_pond_ctx *ctx);
+int zte_pond_shm_netlink_fd(void);
+void zte_pond_shm_drain_netlink(struct zte_pond_ctx *ctx, uint64_t now_ms);
+uint64_t zte_pond_shm_next_due_ms(uint64_t now_ms);
+void zte_pond_shm_refresh(struct zte_pond_ctx *ctx, uint64_t now_ms, bool force);
+void zte_pond_shm_cleanup(void);
 
 /* Multi-call entry points & in-process calibration hooks */
 struct zte_pon_bin_calib_res {
